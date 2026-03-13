@@ -1,0 +1,437 @@
+---
+title: Threshold Schnorr (Lindell22)
+description: Implementation of the Lindell 2022 threshold Schnorr signing protocol
+---
+
+## Overview
+
+The Lindell22 protocol implements threshold Schnorr signatures based on [Yehuda Lindell's 2022 paper](https://eprint.iacr.org/2022/374). It provides a secure, efficient way to generate Schnorr signatures (including EdDSA) in a threshold setting.
+
+<Note>
+  Package path: `github.com/bronlabs/bron-crypto/pkg/mpc/tsig/tschnorr/lindell22`
+</Note>
+
+## Features
+
+<CardGroup cols={2}>
+  <Card title="3-Round Protocol" icon="arrows-rotate">
+    Efficient interactive signing with just three communication rounds
+  </Card>
+  <Card title="Identifiable Abort" icon="user-shield">
+    Malicious parties can be identified if they try to disrupt signing
+  </Card>
+  <Card title="Random Oracle Model" icon="fingerprint">
+    Uses hash-based commitments for efficiency
+  </Card>
+  <Card title="MPC-Friendly Variants" icon="diagram-project">
+    Supports different Schnorr variants optimized for MPC
+  </Card>
+</CardGroup>
+
+## Security Note
+
+<Warning>
+  Lindell22 is proven secure in the **standard model** only with UC-secure commitment schemes, which require trusted setup. This implementation uses **hash-based commitments** for efficiency, providing security in the **random oracle model**.
+</Warning>
+
+## Protocol Structure
+
+### Key Generation
+
+Create signing shards from DKG output:
+
+```go
+import (
+    "github.com/bronlabs/bron-crypto/pkg/mpc/tsig/tschnorr/lindell22"
+    "github.com/bronlabs/bron-crypto/pkg/mpc/tsig/tschnorr/lindell22/keygen"
+    "github.com/bronlabs/bron-crypto/pkg/mpc/dkg/gennaro"
+)
+
+// Convert DKG output to a threshold Schnorr shard
+func CreateShard(
+    dkgOutput *gennaro.DKGOutput[GE, S],
+) (*lindell22.Shard[GE, S], error) {
+    shard, err := keygen.NewShard(dkgOutput)
+    if err != nil {
+        return nil, err
+    }
+    return shard, nil
+}
+```
+
+### Core Types
+
+<ResponseField name="Shard[GE, S]" type="struct">
+  A party's secret key share for threshold Schnorr signing.
+  
+  **Fields:**
+  - Secret share from DKG
+  - Verification vector
+  - Access structure
+  - Public key
+</ResponseField>
+
+<ResponseField name="PublicMaterial[GE, S]" type="struct">
+  Public information shared among signing parties.
+</ResponseField>
+
+<ResponseField name="PartialSignature[GE, S]" type="struct">
+  A party's contribution to the threshold signature.
+  
+  Contains a Schnorr-like signature structure with:
+  - `E`: Challenge
+  - `R`: Nonce commitment
+  - `S`: Response
+</ResponseField>
+
+## Signing Protocol
+
+The signing protocol involves multiple parties (cosigners) and follows three rounds:
+
+### Setup
+
+```go
+import (
+    "crypto/rand"
+    "github.com/bronlabs/bron-crypto/pkg/mpc/tsig/tschnorr/lindell22/signing"
+    "github.com/bronlabs/bron-crypto/pkg/mpc/session"
+    "github.com/bronlabs/bron-crypto/pkg/proofs/sigma/compiler"
+    "github.com/bronlabs/bron-crypto/pkg/signatures/schnorrlike"
+)
+
+// Create a cosigner for the signing session
+func NewCosigner[GE, S, M](
+    ctx *session.Context,
+    shard *lindell22.Shard[GE, S],
+    variant tschnorr.MPCFriendlyVariant[GE, S, M],
+) (*signing.Cosigner[GE, S, M], error) {
+    cosigner, err := signing.NewCosigner(
+        ctx,
+        shard,
+        compiler.FiatShamir, // Non-interactive compiler for DLog proofs
+        variant,
+        rand.Reader,
+    )
+    if err != nil {
+        return nil, err
+    }
+    return cosigner, nil
+}
+```
+
+<ParamField path="ctx" type="*session.Context" required>
+  Session context containing session ID, party ID, and quorum information
+</ParamField>
+
+<ParamField path="shard" type="*lindell22.Shard[GE, S]" required>
+  The party's secret key share
+</ParamField>
+
+<ParamField path="niCompilerName" type="compiler.Name" required>
+  Non-interactive compiler for DLog proofs (typically `compiler.FiatShamir`)
+</ParamField>
+
+<ParamField path="variant" type="MPCFriendlyVariant[GE, S, M]" required>
+  Schnorr variant (e.g., EdDSA, standard Schnorr)
+</ParamField>
+
+<ParamField path="prng" type="io.Reader" required>
+  Cryptographically secure random number generator
+</ParamField>
+
+### Commitment Scheme
+
+Lindell22 uses hash-based commitments for the nonce commitment round:
+
+```go
+import (
+    "github.com/bronlabs/bron-crypto/pkg/mpc/tsig/tschnorr/lindell22"
+    "github.com/bronlabs/bron-crypto/pkg/network"
+)
+
+// Create commitment key for the session
+func CreateCommitmentKey(
+    sessionID network.SID,
+    partyID sharing.ID,
+    quorum ds.Set[sharing.ID],
+) (lindell22.CommitmentKey, error) {
+    quorumBytes := lindell22.QuorumBytes(quorum)
+    key, err := lindell22.NewCommitmentKey(
+        sessionID,
+        partyID,
+        quorumBytes,
+    )
+    if err != nil {
+        return lindell22.CommitmentKey{}, err
+    }
+    return key, nil
+}
+
+// Use commitment scheme
+func CommitToNonce(
+    scheme lindell22.CommitmentScheme,
+    nonce []byte,
+) (lindell22.Commitment, lindell22.Opening, error) {
+    commitment, opening, err := scheme.Commit(nonce)
+    return commitment, opening, err
+}
+```
+
+### Computing Partial Signatures
+
+After the interactive rounds, each cosigner computes their partial signature:
+
+```go
+// Compute this party's contribution to the signature
+func (c *signing.Cosigner[GE, S, M]) ComputePartialSignature(
+    aggregatedNonceCommitment GE,
+    challenge S,
+) (*lindell22.PartialSignature[GE, S], error) {
+    partialSig, err := c.ComputePartialSignature(
+        aggregatedNonceCommitment,
+        challenge,
+    )
+    if err != nil {
+        return nil, err
+    }
+    return partialSig, nil
+}
+```
+
+See `pkg/mpc/tsig/tschnorr/lindell22/signing/participant.go:89` for the implementation.
+
+## Signing Rounds
+
+The protocol consists of three rounds:
+
+<Steps>
+  <Step title="Round 1: Nonce Commitment">
+    Each party:
+    1. Samples a random nonce `k`
+    2. Computes nonce commitment `R = k·G`
+    3. Creates a hiding commitment to `R`
+    4. Broadcasts the commitment
+  </Step>
+  
+  <Step title="Round 2: Nonce Reveal & Proof">
+    Each party:
+    1. Opens their nonce commitment
+    2. Provides a DLog proof of knowledge for their nonce
+    3. Verifies other parties' commitments and proofs
+  </Step>
+  
+  <Step title="Round 3: Partial Signature">
+    Each party:
+    1. Aggregates all nonce commitments: `R = Σ R_i`
+    2. Computes the challenge: `e = H(R || PK || m)`
+    3. Computes their response: `s_i = k_i + e·λ_i·x_i`
+    4. Broadcasts the partial signature `(e, R, s_i)`
+  </Step>
+</Steps>
+
+## Aggregation
+
+Partial signatures are combined to produce the final signature:
+
+```go
+import (
+    "github.com/bronlabs/bron-crypto/pkg/signatures/schnorrlike"
+)
+
+// Aggregate partial signatures into a final Schnorr signature
+func AggregateSignatures[GE, S](
+    partialSigs []*lindell22.PartialSignature[GE, S],
+) (*schnorrlike.Signature[GE, S], error) {
+    // Verify all partial signatures have the same e and R
+    e := partialSigs[0].Sig.E
+    R := partialSigs[0].Sig.R
+    
+    // Sum all responses
+    scalarField := e.Field()
+    s := scalarField.Zero()
+    for _, partialSig := range partialSigs {
+        if !partialSig.Sig.E.Equal(e) || !partialSig.Sig.R.Equal(R) {
+            return nil, errors.New("partial signature mismatch")
+        }
+        s = s.Add(partialSig.Sig.S)
+    }
+    
+    return &schnorrlike.Signature[GE, S]{
+        E: e,
+        R: R,
+        S: s,
+    }, nil
+}
+```
+
+## Complete Example
+
+<CodeGroup>
+```go Example: EdDSA Threshold Signing
+package main
+
+import (
+    "crypto/rand"
+    "fmt"
+    
+    "github.com/bronlabs/bron-crypto/pkg/base/curves/ed25519"
+    "github.com/bronlabs/bron-crypto/pkg/mpc/session"
+    "github.com/bronlabs/bron-crypto/pkg/mpc/tsig/tschnorr/lindell22"
+    "github.com/bronlabs/bron-crypto/pkg/mpc/tsig/tschnorr/lindell22/keygen"
+    "github.com/bronlabs/bron-crypto/pkg/mpc/tsig/tschnorr/lindell22/signing"
+    "github.com/bronlabs/bron-crypto/pkg/signatures/eddsa"
+)
+
+func ThresholdSign() error {
+    // Assume DKG has been completed and we have dkgOutput
+    var dkgOutput *gennaro.DKGOutput[ed25519.Point, ed25519.Scalar]
+    
+    // Create shard from DKG output
+    shard, err := keygen.NewShard(dkgOutput)
+    if err != nil {
+        return fmt.Errorf("failed to create shard: %w", err)
+    }
+    
+    // Create session context
+    ctx := session.NewContext(
+        sessionID,
+        partyID,
+        quorum,
+        transcript,
+    )
+    
+    // Create EdDSA variant
+    variant := eddsa.NewEdDSAVariant()
+    
+    // Create cosigner
+    cosigner, err := signing.NewCosigner(
+        ctx,
+        shard,
+        compiler.FiatShamir,
+        variant,
+        rand.Reader,
+    )
+    if err != nil {
+        return fmt.Errorf("failed to create cosigner: %w", err)
+    }
+    
+    // Execute signing rounds (networking code omitted)
+    // ... round 1: commit to nonce
+    // ... round 2: reveal nonce with proof
+    // ... round 3: compute partial signature
+    
+    message := []byte("Hello, threshold world!")
+    partialSig, err := cosigner.ComputePartialSignature(
+        aggregatedR,
+        challenge,
+    )
+    if err != nil {
+        return fmt.Errorf("failed to compute partial signature: %w", err)
+    }
+    
+    // Aggregate partial signatures (done by aggregator)
+    // finalSignature := AggregateSignatures(partialSignatures)
+    
+    return nil
+}
+```
+</CodeGroup>
+
+## API Reference
+
+### Package: `lindell22`
+
+<ResponseField name="NewCommitmentScheme" type="function">
+  Creates a new hash-based commitment scheme.
+  
+  **Returns:** `CommitmentScheme`
+</ResponseField>
+
+<ResponseField name="NewCommitmentKey" type="function">
+  Creates a commitment key from session parameters.
+  
+  **Parameters:**
+  - `sid`: Session identifier
+  - `pid`: Party identifier  
+  - `quorumBytes`: Serialized quorum information
+  
+  **Returns:** `CommitmentKey, error`
+</ResponseField>
+
+<ResponseField name="QuorumBytes" type="function">
+  Converts quorum set to sorted byte slices for CRS generation.
+  
+  **Parameters:**
+  - `quorum`: Set of party IDs
+  
+  **Returns:** `[][]byte`
+</ResponseField>
+
+### Package: `lindell22/keygen`
+
+<ResponseField name="NewShard" type="function">
+  Creates a threshold Schnorr shard from DKG output.
+  
+  **Parameters:**
+  - `output`: DKG output containing shares and verification vector
+  
+  **Returns:** `*lindell22.Shard[GE, S], error`
+  
+  **Location:** `pkg/mpc/tsig/tschnorr/lindell22/keygen/keygen.go:14`
+</ResponseField>
+
+### Package: `lindell22/signing`
+
+<ResponseField name="NewCosigner" type="function">
+  Creates a new cosigner for threshold Schnorr signing.
+  
+  **Parameters:**
+  - `ctx`: Session context
+  - `shard`: Party's secret key share
+  - `niCompilerName`: Non-interactive compiler (e.g., Fiat-Shamir)
+  - `variant`: MPC-friendly Schnorr variant
+  - `prng`: Random number generator
+  
+  **Returns:** `*Cosigner[GE, S, M], error`
+  
+  **Location:** `pkg/mpc/tsig/tschnorr/lindell22/signing/participant.go:135`
+</ResponseField>
+
+<ResponseField name="Cosigner.ComputePartialSignature" type="method">
+  Computes this party's contribution to the threshold signature.
+  
+  **Parameters:**
+  - `aggregatedNonceCommitment`: Sum of all parties' nonce commitments
+  - `challenge`: The signature challenge
+  
+  **Returns:** `*lindell22.PartialSignature[GE, S], error`
+  
+  **Location:** `pkg/mpc/tsig/tschnorr/lindell22/signing/participant.go:89`
+</ResponseField>
+
+## References
+
+<Card title="Lindell22 Paper" icon="file-pdf" href="https://eprint.iacr.org/2022/374">
+  **Simple Three-Round Multiparty Schnorr Signing with Full Simulatability**
+  
+  Yehuda Lindell, 2022
+  
+  IACR Cryptology ePrint Archive
+</Card>
+
+## Related
+
+<CardGroup cols={2}>
+  <Card title="Threshold ECDSA" icon="key" href="/threshold-signatures/ecdsa">
+    Threshold signatures for ECDSA
+  </Card>
+  <Card title="MPC Protocols" icon="network-wired" href="/advanced/mpc-protocols">
+    Distributed key generation and MPC protocols
+  </Card>
+  <Card title="Zero-Knowledge Proofs" icon="shield-halved" href="/advanced/zero-knowledge-proofs">
+    Sigma protocols used in threshold signatures
+  </Card>
+  <Card title="Session API" icon="diagram-project" href="/api/mpc/session">
+    MPC session contexts and coordination
+  </Card>
+</CardGroup>

@@ -1,0 +1,99 @@
+---
+title: 'Testing'
+description: 'Learn how to test Bron Crypto'
+---
+
+Bron Crypto uses multiple testing approaches to ensure correctness and performance.
+
+## Test types
+
+- **Unit tests**: functional correctness
+- **Property tests**: randomized invariants (using `pgregory.net/rapid`)
+- **Benchmarks**: performance measurement
+
+## Quick commands
+
+All targets build BoringSSL and inject the required CGO flags automatically:
+
+```bash
+make test
+make test-race
+make bench
+make coverage
+```
+
+## Running tests
+
+### All tests
+
+To run the full test suite:
+
+```bash
+make test
+```
+
+### Race detection
+
+To run tests with race detection enabled:
+
+```bash
+make test-race
+```
+
+### Package-specific tests
+
+If you want to run a subset of tests directly with `go test`, you must pass the same CGO flags used in the Makefile so the BoringSSL headers and static library are found:
+
+```bash
+CGO_CFLAGS="-I$(pwd)/thirdparty/boringssl/include" \
+CGO_LDFLAGS="-L$(pwd)/thirdparty/boringssl/build -lcrypto" \
+go test ./pkg/hashing/...
+```
+
+<Note>
+If you built with a `BUILD_PREFIX` (for example, the Docker workflow uses `docker-`), update the build path accordingly: `thirdparty/boringssl/${BUILD_PREFIX}build`.
+</Note>
+
+## Benchmarks
+
+Run all benchmarks:
+
+```bash
+make bench
+```
+
+Run benchmarks for a subset:
+
+```bash
+CGO_CFLAGS="-I$(pwd)/thirdparty/boringssl/include" \
+CGO_LDFLAGS="-L$(pwd)/thirdparty/boringssl/build -lcrypto" \
+go test ./pkg/hashing/... -bench=. -run=^$
+```
+
+## Property-based testing
+
+Bron Crypto uses property-based testing with `pgregory.net/rapid` to verify invariants with randomized inputs. These tests help catch edge cases that might be missed by traditional unit tests.
+
+Property tests are run as part of the standard test suite with `make test`.
+
+## Coverage
+
+Run coverage for all packages:
+
+```bash
+make coverage
+```
+
+This writes `coverage.out` in the repo root. To view an HTML report:
+
+```bash
+go tool cover -html=coverage.out -o coverage.html
+```
+
+## Best practices
+
+- Add tests for all new functionality
+- Update tests when modifying existing code
+- Run `make test` and `make lint` before submitting a pull request
+- Consider adding property tests for complex logic
+- Use benchmarks to verify performance characteristics

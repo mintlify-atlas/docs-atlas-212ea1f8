@@ -1,0 +1,783 @@
+---
+title: 'Zero-Knowledge Proofs'
+description: 'Comprehensive guide to the zero-knowledge proof system in Bron Crypto'
+---
+
+## Overview
+
+Bron Crypto provides a flexible and composable framework for zero-knowledge proofs based on Sigma protocols. The `pkg/proofs/sigma` package defines a generic interface for Sigma protocols with multiple compilers that transform interactive proofs into non-interactive zero-knowledge proofs (NIZKs).
+
+## Sigma Protocol Framework
+
+Sigma protocols are three-round, public-coin interactive proofs with a specific structure:
+
+1. **Commitment**: Prover sends commitment `a`
+2. **Challenge**: Verifier sends random challenge `e`
+3. **Response**: Prover sends response `z`
+4. **Verification**: Verifier checks the transcript `(a, e, z)`
+
+### Core Interface
+
+```go
+type Protocol[X Statement, W Witness, A Commitment, S State, Z Response] interface {
+    Name() Name
+    
+    // Prover interface
+    ComputeProverCommitment(statement X, witness W) (A, S, error)
+    ComputeProverResponse(statement X, witness W, commitment A, state S, challenge ChallengeBytes) (Z, error)
+    
+    // Verifier interface
+    Verify(statement X, commitment A, challenge ChallengeBytes, response Z) error
+    
+    // Simulator for zero-knowledge property
+    RunSimulator(statement X, challenge ChallengeBytes) (A, Z, error)
+    
+    // Protocol properties
+    SpecialSoundness() uint
+    SoundnessError() uint
+    GetChallengeBytesLength() int
+    
+    ValidateStatement(statement X, witness W) error
+}
+```
+
+### Type Parameters
+
+- **X (Statement)**: Public input to the proof (e.g., public key)
+- **W (Witness)**: Secret known only to prover (e.g., private key)
+- **A (Commitment)**: First prover message
+- **S (State)**: Prover's internal state between rounds
+- **Z (Response)**: Prover's response to challenge
+
+## Using Sigma Protocols
+
+### Interactive Proof Example
+
+```go
+import (
+    "crypto/rand"
+    "github.com/bronlabs/bron-crypto/pkg/proofs/sigma"
+    "github.com/bronlabs/bron-crypto/pkg/proofs/dlog/schnorr"
+    "github.com/bronlabs/bron-crypto/pkg/network"
+    "github.com/bronlabs/bron-crypto/pkg/transcripts/hagrid"
+)
+
+func runInteractiveProof() error {
+    // Setup
+    group := secp256k1.Group()
+    generator := group.Generator()
+    
+    // Secret witness: w
+    w := field.Random(rand.Reader)
+    
+    // Public statement: X = g^w
+    X := generator.ScalarOp(w)
+    
+    // Create Schnorr protocol
+    protocol, err := schnorr.NewProtocol(generator, rand.Reader)
+    if err != nil {
+        return err
+    }
+    
+    // Create statement and witness
+    statement := schnorr.NewStatement(X)
+    witness := schnorr.NewWitness(w)
+    
+    // Validate
+    if err := protocol.ValidateStatement(statement, witness); err != nil {
+        return err
+    }
+    
+    // Create prover
+    sessionID := network.SID{} // In real code, derive from session
+    transcript := hagrid.NewTranscript("example")
+    
+    prover, err := sigma.NewProver(
+        sessionID,
+        transcript,
+        protocol,
+        statement,
+        witness,
+    )
+    if err != nil {
+        return err
+    }
+    
+    // Round 1: Prover creates commitment
+    commitment, err := prover.Round1()
+    if err != nil {
+        return err
+    }
+    
+    // Round 2: Verifier generates challenge
+    verifier, err := sigma.NewVerifier(
+        sessionID,
+        transcript.Clone(),
+        protocol,
+        statement,
+    )
+    if err != nil {
+        return err
+    }
+    
+    challenge, err := verifier.Round2(commitment)
+    if err != nil {
+        return err
+    }
+    
+    // Round 3: Prover responds
+    response, err := prover.Round3(challenge)
+    if err != nil {
+        return err
+    }
+    
+    // Verification
+    err = verifier.Round4(response)
+    if err != nil {
+        return err // Proof verification failed
+    }
+    
+    fmt.Println("Interactive proof verified successfully!")
+    return nil
+}
+```
+
+## Non-Interactive Compilation
+
+Interactive proofs are converted to non-interactive proofs using compilers.
+
+### Available Compilers
+
+Bron Crypto provides three compilers:
+
+#### 1. Fiat-Shamir Transform
+
+**Package**: `pkg/proofs/sigma/compiler/fiatshamir`
+
+**Properties**:
+- Replaces verifier's random challenge with hash of transcript
+- Computationally secure (assumes random oracle model)
+- Most efficient compiler
+- Requires soundness error ≥ 2^(-128)
+
+**Usage**:
+```go
+import (
+    "github.com/bronlabs/bron-crypto/pkg/proofs/sigma/compiler"
+    "github.com/bronlabs/bron-crypto/pkg/proofs/sigma/compiler/fiatshamir"
+)
+
+// Compile Schnorr protocol to non-interactive
+compiled, err := compiler.Compile(
+    fiatshamir.Name,
+    protocol,
+    nil, // No randomness needed for Fiat-Shamir
+)
+if err != nil {
+    return err
+}
+
+// Create prover
+prover := compiled.Prover()
+
+// Generate proof
+proof, err := prover.Prove(statement, witness)
+if err != nil {
+    return err
+}
+
+// Create verifier
+verifier := compiled.Verifier()
+
+// Verify proof
+err = verifier.Verify(statement, proof)
+if err != nil {
+    return err // Verification failed
+}
+```
+
+**When to Use**: Default choice for most applications. Fast and simple.
+
+#### 2. Fischlin Transform
+
+**Package**: `pkg/proofs/sigma/compiler/fischlin`
+
+**Properties**:
+- Universally composable (UC) security
+- Non-programmable random oracle model
+- Prover searches for challenge/response pairs that hash to zero
+- Slower than Fiat-Shamir but stronger security guarantees
+
+**Parameters**: ρ (repetitions), b (hash output bits), t (search bound)
+
+**Usage**:
+```go
+import "github.com/bronlabs/bron-crypto/pkg/proofs/sigma/compiler/fischlin"
+
+compiled, err := compiler.Compile(
+    fischlin.Name,
+    protocol,
+    rand.Reader, // Required for Fischlin
+)
+if err != nil {
+    return err
+}
+
+// Same prover/verifier API as Fiat-Shamir
+prover := compiled.Prover()
+proof, err := prover.Prove(statement, witness)
+```
+
+**When to Use**: When you need UC security or composability guarantees.
+
+#### 3. Randomized Fischlin
+
+**Package**: `pkg/proofs/sigma/compiler/randfischlin`
+
+**Properties**:
+- Variant of Fischlin with improved performance
+- Uses randomization to reduce search complexity
+- Same security properties as Fischlin
+
+**Usage**:
+```go
+import "github.com/bronlabs/bron-crypto/pkg/proofs/sigma/compiler/randfischlin"
+
+compiled, err := compiler.Compile(
+    randfischlin.Name,
+    protocol,
+    rand.Reader,
+)
+```
+
+**When to Use**: Alternative to Fischlin with better performance.
+
+### Compiler Comparison
+
+| Compiler | Security Model | Performance | Use Case |
+|----------|---------------|-------------|----------|
+| Fiat-Shamir | ROM | Fast | General purpose |
+| Fischlin | UC + NPROM | Slow | High security, composability |
+| Rand-Fischlin | UC + NPROM | Medium | Balanced security/performance |
+
+## Proof Composition
+
+Sigma protocols can be composed to prove complex statements.
+
+### AND Composition
+
+**Package**: `pkg/proofs/sigma/compose/sigand`
+
+Prove knowledge of witnesses for ALL statements simultaneously.
+
+```go
+import "github.com/bronlabs/bron-crypto/pkg/proofs/sigma/compose/sigand"
+
+// Compose n instances of the same protocol
+andProtocol, err := sigand.Compose(schnorrProtocol, 3)
+if err != nil {
+    return err
+}
+
+// Create composed statement and witness
+statements := sigand.ComposeStatements(
+    statement1, statement2, statement3,
+)
+witnesses := sigand.ComposeWitnesses(
+    witness1, witness2, witness3,
+)
+
+// Prove all three simultaneously
+prover, err := sigma.NewProver(
+    sessionID,
+    transcript,
+    andProtocol,
+    statements,
+    witnesses,
+)
+
+// Run interactive protocol
+commitment, _ := prover.Round1()
+verifier, _ := sigma.NewVerifier(
+    sessionID, transcript.Clone(), andProtocol, statements,
+)
+challenge, _ := verifier.Round2(commitment)
+response, _ := prover.Round3(challenge)
+err = verifier.Round4(response)
+```
+
+**Properties**:
+- Single challenge used for all sub-protocols
+- Verifier cannot learn which statement the prover proved
+- Efficient: Only one transcript for all statements
+
+### OR Composition
+
+**Package**: `pkg/proofs/sigma/compose/sigor`
+
+Prove knowledge of a witness for AT LEAST ONE statement without revealing which one.
+
+```go
+import "github.com/bronlabs/bron-crypto/pkg/proofs/sigma/compose/sigor"
+
+// Compose n instances
+orProtocol, err := sigor.Compose(schnorrProtocol, 3)
+if err != nil {
+    return err
+}
+
+// Create composed statement
+statements := sigor.ComposeStatements(
+    statement1, statement2, statement3,
+)
+
+// Prover knows witness for statement2 only
+witnesses := sigor.ComposeWitnesses(
+    nil,      // Unknown witness
+    witness2, // Known witness
+    nil,      // Unknown witness
+)
+
+// Prove knowledge of one witness
+prover, err := sigma.NewProver(
+    sessionID, transcript, orProtocol, statements, witnesses,
+)
+
+// Verifier cannot determine which witness the prover knows
+```
+
+**How it Works**:
+- Challenges XOR together: e₁ ⊕ e₂ ⊕ e₃ = e
+- Prover runs real protocol for known witness
+- Prover simulates other branches using simulator
+- Provides witness indistinguishability
+
+### Cartesian Composition
+
+Compose different protocol types:
+
+```go
+import "github.com/bronlabs/bron-crypto/pkg/proofs/sigma/compose/sigand"
+
+// Prove: "I know w₁ such that X₁ = g^w₁ AND I know w₂ such that Y₂ = h^w₂"
+andProtocol, err := sigand.CartesianCompose(
+    schnorrProtocol1,
+    schnorrProtocol2,
+)
+
+// Different statement types
+type CartesianStatement struct {
+    Stmt1 *schnorr.Statement
+    Stmt2 *schnorr.Statement
+}
+
+// Prove both
+```
+
+## Real Examples from the Codebase
+
+### Example 1: Schnorr Proof of Discrete Log
+
+**Location**: `pkg/proofs/dlog/schnorr/protocol.go`
+
+**Statement**: X = g^w
+
+**Witness**: w
+
+**Protocol**:
+1. Prover samples r, sends a = g^r
+2. Verifier sends challenge e
+3. Prover sends z = r + e·w
+4. Verifier checks: g^z = a·X^e
+
+**Implementation**:
+```go
+func (p *Protocol[G, S]) ComputeProverCommitment(
+    statement *Statement[G, S],
+    witness *Witness[S],
+) (*Commitment[G, S], *State[S], error) {
+    // Sample randomness r
+    r, err := p.scalarField.Random(p.prng)
+    if err != nil {
+        return nil, nil, err
+    }
+    
+    // Compute commitment a = g^r
+    a := p.homomorphism(r)
+    
+    return &Commitment[G, S]{A: a}, &State[S]{R: r}, nil
+}
+
+func (p *Protocol[G, S]) ComputeProverResponse(
+    statement *Statement[G, S],
+    witness *Witness[S],
+    commitment *Commitment[G, S],
+    state *State[S],
+    challenge ChallengeBytes,
+) (*Response[S], error) {
+    // Convert challenge bytes to scalar
+    e := p.challengeToScalar(challenge)
+    
+    // Compute z = r + e·w
+    z := state.R.Add(e.Mul(witness.W))
+    
+    return &Response[S]{Z: z}, nil
+}
+
+func (p *Protocol[G, S]) Verify(
+    statement *Statement[G, S],
+    commitment *Commitment[G, S],
+    challenge ChallengeBytes,
+    response *Response[S],
+) error {
+    e := p.challengeToScalar(challenge)
+    
+    // Check: g^z = a·X^e
+    lhs := p.homomorphism(response.Z)
+    rhs := commitment.A.Op(statement.X.ScalarOp(e))
+    
+    if !lhs.Equal(rhs) {
+        return ErrVerificationFailed
+    }
+    return nil
+}
+```
+
+### Example 2: Paillier Range Proof
+
+**Location**: `pkg/proofs/paillier/range/range.go`
+
+**Statement**: Ciphertext C encrypts a value in range [0, 2^ℓ)
+
+**Use Case**: Prove encrypted values are well-formed in threshold ECDSA
+
+**Usage**:
+```go
+import "github.com/bronlabs/bron-crypto/pkg/proofs/paillier/range"
+
+// Create statement
+statement := range.NewStatement(
+    ciphertext,   // Paillier ciphertext
+    publicKey,    // Paillier public key
+    rangeBound,   // Upper bound for range
+)
+
+// Create witness
+witness := range.NewWitness(
+    plaintext,    // Encrypted value
+    randomness,   // Paillier randomness
+)
+
+// Generate proof
+proof, err := range.Prove(statement, witness, rand.Reader)
+if err != nil {
+    return err
+}
+
+// Verify proof
+err = range.Verify(statement, proof)
+```
+
+### Example 3: Okamoto Commitment
+
+**Location**: `pkg/proofs/okamoto/protocol.go`
+
+**Statement**: Commitment C = g^x · h^r (prove knowledge of opening)
+
+**Use Case**: Pedersen VSS and committed secret sharing
+
+**Protocol**:
+1. Prover samples (s₁, s₂), sends a = g^s₁ · h^s₂
+2. Verifier sends challenge e
+3. Prover sends (z₁, z₂) = (s₁ + e·x, s₂ + e·r)
+4. Verifier checks: g^z₁ · h^z₂ = a·C^e
+
+### Example 4: Batch Schnorr Proof
+
+**Location**: `pkg/proofs/dlog/batch_schnorr/protocol.go`
+
+**Statement**: Multiple discrete logs X₁ = g^w₁, X₂ = g^w₂, ..., Xₙ = g^wₙ
+
+**Optimization**: Prove all n statements with a single challenge (AND composition)
+
+**Usage**:
+```go
+import "github.com/bronlabs/bron-crypto/pkg/proofs/dlog/batch_schnorr"
+
+// Create batch protocol
+batchProtocol, err := batch_schnorr.NewProtocol(
+    generator,
+    n,  // Number of statements
+    rand.Reader,
+)
+
+// Batch statement and witness
+statement := batch_schnorr.NewStatement(X1, X2, ..., Xn)
+witness := batch_schnorr.NewWitness(w1, w2, ..., wn)
+
+// More efficient than n individual proofs
+```
+
+## Advanced Usage
+
+### Custom Sigma Protocols
+
+Implement the `Protocol` interface for custom proofs:
+
+```go
+type MyProtocol struct {
+    // Protocol parameters
+}
+
+func (p *MyProtocol) Name() sigma.Name {
+    return "MY_CUSTOM_PROTOCOL"
+}
+
+func (p *MyProtocol) ComputeProverCommitment(
+    statement *MyStatement,
+    witness *MyWitness,
+) (*MyCommitment, *MyState, error) {
+    // Implement commitment phase
+}
+
+func (p *MyProtocol) ComputeProverResponse(
+    statement *MyStatement,
+    witness *MyWitness,
+    commitment *MyCommitment,
+    state *MyState,
+    challenge sigma.ChallengeBytes,
+) (*MyResponse, error) {
+    // Implement response phase
+}
+
+func (p *MyProtocol) Verify(
+    statement *MyStatement,
+    commitment *MyCommitment,
+    challenge sigma.ChallengeBytes,
+    response *MyResponse,
+) error {
+    // Implement verification
+}
+
+func (p *MyProtocol) RunSimulator(
+    statement *MyStatement,
+    challenge sigma.ChallengeBytes,
+) (*MyCommitment, *MyResponse, error) {
+    // Implement simulator for zero-knowledge
+}
+
+func (p *MyProtocol) SpecialSoundness() uint {
+    return 2  // 2-special soundness
+}
+
+func (p *MyProtocol) SoundnessError() uint {
+    return 128  // 2^(-128) soundness error
+}
+
+func (p *MyProtocol) GetChallengeBytesLength() int {
+    return 16  // 128-bit challenge
+}
+
+func (p *MyProtocol) ValidateStatement(
+    statement *MyStatement,
+    witness *MyWitness,
+) error {
+    // Check that witness satisfies statement
+}
+```
+
+### Transcript Management
+
+Proofs use transcripts for Fiat-Shamir challenges:
+
+```go
+import "github.com/bronlabs/bron-crypto/pkg/transcripts/hagrid"
+
+// Create transcript
+transcript := hagrid.NewTranscript("MY_PROTOCOL")
+
+// Append domain separator
+transcript.AppendDomainSeparator("phase1")
+
+// Append messages
+transcript.AppendBytes("statement", statement.Bytes())
+transcript.AppendBytes("commitment", commitment.Bytes())
+
+// Derive challenge
+challenge := make([]byte, 16)
+transcript.ChallengeBytes("challenge", challenge)
+
+// Clone for branching
+transcript2 := transcript.Clone()
+```
+
+## Security Considerations
+
+### Soundness
+
+**Special Soundness**: Number of transcripts needed to extract witness
+- 2-special soundness: 2 transcripts with different challenges
+- n-special soundness: n transcripts
+
+**Soundness Error**: Probability a cheating prover succeeds
+- Interactive proofs: ≥ 2^(-80) (statistical security)
+- Non-interactive proofs: ≥ 2^(-128) (computational security)
+
+### Zero-Knowledge
+
+**HVZK (Honest-Verifier Zero-Knowledge)**: Sigma protocols are HVZK
+- Simulator can produce indistinguishable transcripts
+- Verifier learns nothing beyond statement validity
+
+**Full Zero-Knowledge**: Fiat-Shamir compilation loses HVZK
+- Fischlin transform preserves zero-knowledge in UC model
+
+### Random Oracle Model
+
+All compilers assume random oracle model:
+- Hash functions behave like random oracles
+- In practice: Use SHA-256, SHA3-256, or BLAKE3
+- Be aware of limitations in multi-party settings
+
+## Performance Tips
+
+### Choose the Right Compiler
+
+```go
+// Fast but standard security
+fiatShamirProof, _ := compiler.Compile(fiatshamir.Name, protocol, nil)
+
+// Slower but UC security
+fischlinProof, _ := compiler.Compile(fischlin.Name, protocol, rand.Reader)
+
+// Balanced
+randFischlinProof, _ := compiler.Compile(randfischlin.Name, protocol, rand.Reader)
+```
+
+### Batch Proofs
+
+Use batch protocols for multiple statements:
+
+```go
+// Instead of n individual proofs
+for i := range n {
+    proof, _ := proveOne(statement[i], witness[i])
+}
+
+// Use batch proof (single challenge, more efficient)
+batchProof, _ := proveBatch(statements, witnesses)
+```
+
+### Parallelize Verification
+
+AND composition verifies branches in parallel:
+
+```go
+// pkg/proofs/sigma/compose/sigand/and.go
+var eg errgroup.Group
+for i, sigmai := range p {
+    eg.Go(func() error {
+        return sigmai.Verify(statement[i], commitment[i], challengeBytes, response[i])
+    })
+}
+err := eg.Wait()
+```
+
+## Testing Zero-Knowledge Proofs
+
+### Test Completeness
+
+Honest prover with valid witness should succeed:
+
+```go
+func TestCompleteness(t *testing.T) {
+    statement, witness := generateValid()
+    proof, err := prove(statement, witness)
+    require.NoError(t, err)
+    
+    err = verify(statement, proof)
+    require.NoError(t, err)
+}
+```
+
+### Test Soundness
+
+Dishonest prover with invalid witness should fail:
+
+```go
+func TestSoundness(t *testing.T) {
+    statement, _ := generateValid()
+    invalidWitness := generateInvalid()
+    
+    proof, err := prove(statement, invalidWitness)
+    if err == nil {
+        err = verify(statement, proof)
+        require.Error(t, err, "Invalid proof should not verify")
+    }
+}
+```
+
+### Test Zero-Knowledge
+
+Simulated transcripts should be indistinguishable:
+
+```go
+func TestZeroKnowledge(t *testing.T) {
+    statement, witness := generateValid()
+    
+    // Real transcript
+    realProof, _ := prove(statement, witness)
+    
+    // Simulated transcript
+    challenge := randomChallenge()
+    simCommitment, simResponse, _ := protocol.RunSimulator(statement, challenge)
+    
+    // Both should verify
+    require.NoError(t, verify(statement, realProof))
+    require.NoError(t, verifySim(statement, simCommitment, challenge, simResponse))
+}
+```
+
+## Integration with MPC
+
+Zero-knowledge proofs are essential for malicious security in MPC:
+
+### DKG with Feldman VSS
+
+Prove shares are consistent:
+
+```go
+// Each party proves their share is valid
+for _, share := range distributedShares {
+    err := feldmanScheme.Verify(share, verificationVector)
+    if err != nil {
+        return fmt.Errorf("malicious dealer detected: %w", err)
+    }
+}
+```
+
+### Threshold ECDSA
+
+Prove multiplicative-to-additive conversion:
+
+```go
+// Lindell17 uses multiple ZK proofs:
+// - Range proofs for Paillier ciphertexts
+// - Proofs of correct encryption
+// - Proofs of correct decryption
+```
+
+### OT with Consistency Checks
+
+SoftSpoken OT uses ZK for malicious security:
+
+```go
+// Receiver proves choice bits are consistent
+// Sender proves messages are well-formed
+```
+
+## Related Documentation
+
+- [MPC Protocols](/advanced/mpc-protocols) - Using ZK in MPC
+- [Secret Sharing](/advanced/secret-sharing) - VSS uses ZK proofs
+- [Oblivious Transfer](/advanced/oblivious-transfer) - OT with ZK for malicious security

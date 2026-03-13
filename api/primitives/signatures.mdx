@@ -1,0 +1,468 @@
+---
+title: Signatures
+description: Digital signature scheme interfaces and implementations
+---
+
+The signatures package provides digital signature schemes including ECDSA, BLS, and Schnorr variants.
+
+## Core Interfaces
+
+### Scheme
+
+The main signature scheme interface providing key generation, signing, and verification.
+
+```go
+type Scheme[
+    SK PrivateKey[SK], PK PublicKey[PK], M Message, S Signature[S],
+    KG KeyGenerator[SK, PK], SG Signer[M, S], VF Verifier[PK, M, S],
+] interface
+```
+
+<ParamField path="SK" type="PrivateKey[SK]">
+  Private key type
+</ParamField>
+
+<ParamField path="PK" type="PublicKey[PK]">
+  Public key type
+</ParamField>
+
+<ParamField path="M" type="Message">
+  Message type to be signed
+</ParamField>
+
+<ParamField path="S" type="Signature[S]">
+  Signature type
+</ParamField>
+
+#### Methods
+
+**Name() Name**
+
+Returns the signature scheme identifier.
+
+**Keygen(...KeyGeneratorOption[KG, SK, PK]) (KG, error)**
+
+Creates a key generator with the given options.
+
+**Signer(SK, ...SignerOption[SG, M, S]) (SG, error)**
+
+Creates a signer using the given private key.
+
+**Verifier(...VerifierOption[VF, PK, M, S]) (VF, error)**
+
+Creates a verifier for the scheme.
+
+### KeyGenerator
+
+Generates signature key pairs.
+
+```go
+type KeyGenerator[SK PrivateKey[SK], PK PublicKey[PK]] interface
+```
+
+**Generate(prng io.Reader) (SK, PK, error)**
+
+Generates a fresh key pair using the provided random source.
+
+<ParamField path="prng" type="io.Reader">
+  Cryptographically secure random number generator
+</ParamField>
+
+<ResponseField name="privateKey" type="SK">
+  The generated private key
+</ResponseField>
+
+<ResponseField name="publicKey" type="PK">
+  The corresponding public key
+</ResponseField>
+
+#### ExtendedKeyGenerator
+
+```go
+type ExtendedKeyGenerator[SK PrivateKey[SK], PK PublicKey[PK]] interface
+```
+
+**GenerateWithSeed(ikm []byte) (SK, PK, error)**
+
+Deterministically generates a key pair from input keying material.
+
+### Signer
+
+Produces digital signatures.
+
+```go
+type Signer[M Message, S Signature[S]] interface
+```
+
+**Sign(message M) (S, error)**
+
+Signs a message with the signer's private key.
+
+<ParamField path="message" type="M">
+  The message to sign
+</ParamField>
+
+<ResponseField name="signature" type="S">
+  The generated signature
+</ResponseField>
+
+#### BatchSigner
+
+Supports efficient batch signing.
+
+```go
+type BatchSigner[M Message, S Signature[S]] interface
+```
+
+**BatchSign(...M) ([]S, error)**
+
+Signs multiple messages in a batch.
+
+#### AggregateSigner
+
+Produces aggregate signatures over multiple messages.
+
+```go
+type AggregateSigner[M Message, S Signature[S], AG Signature[AG]] interface
+```
+
+**AggregateSign(messages ...M) (AG, error)**
+
+Signs multiple messages and aggregates into a single signature.
+
+### Verifier
+
+Verifies digital signatures.
+
+```go
+type Verifier[PK PublicKey[PK], M Message, S Signature[S]] interface
+```
+
+**Verify(S, PK, M) error**
+
+Verifies a signature against a public key and message.
+
+<ParamField path="signature" type="S">
+  The signature to verify
+</ParamField>
+
+<ParamField path="publicKey" type="PK">
+  The signer's public key
+</ParamField>
+
+<ParamField path="message" type="M">
+  The signed message
+</ParamField>
+
+#### AggregateVerifier
+
+Verifies aggregate signatures.
+
+```go
+type AggregateVerifier[PK, M, S, AG] interface
+```
+
+**AggregateVerify(AG, []PK, []M) error**
+
+Verifies an aggregate signature against multiple public keys and messages.
+
+#### BatchVerifier
+
+Supports efficient batch verification.
+
+```go
+type BatchVerifier[PK, M, S] interface
+```
+
+**BatchVerify([]S, []PK, []M) error**
+
+Verifies multiple signatures in a batch (more efficient than individual verification).
+
+## Aggregatable Schemes
+
+### AggregatableScheme
+
+Scheme supporting signature aggregation.
+
+```go
+type AggregatableScheme[
+    SK PrivateKey[SK], PK AggregatablePublicKey[PK], M Message, 
+    S IncrementallyAggregatableSignature[S],
+    KG KeyGenerator[SK, PK], SG Signer[M, S], 
+    VF AggregateVerifier[PK, M, S, AG], AG Signature[AG],
+] interface
+```
+
+**AggregateSignatures(...S) (AG, error)**
+
+Aggregates multiple signatures into a single compact signature.
+
+### BatchableScheme
+
+Scheme supporting batch operations.
+
+```go
+type BatchableScheme[
+    SK PrivateKey[SK], PK PublicKey[PK], M Message, S Signature[S],
+    KG KeyGenerator[SK, PK], SG BatchSigner[M, S], VF BatchVerifier[PK, M, S],
+] Scheme[SK, PK, M, S, KG, SG, VF]
+```
+
+## Implementations
+
+### ECDSA
+
+Location: `pkg/signatures/ecdsa/`
+
+Elliptic Curve Digital Signature Algorithm per FIPS 186-5.
+
+```go
+const Name signatures.Name = "ECDSA"
+```
+
+**Curve Interface**
+
+```go
+type Curve[P, B, S] interface {
+    curves.Curve[P, B, S]
+    FromAffineX(x B, b bool) (P, error)
+    ToElliptic() elliptic.Curve
+}
+```
+
+Extends base curve with ECDSA-specific operations for public key recovery.
+
+#### Key Functions
+
+**ComputeRecoveryID[P, B, S](bigR P) (int, error)**
+
+Calculates the recovery ID for public key recovery from signature.
+
+<ParamField path="bigR" type="P">
+  The signature's R point
+</ParamField>
+
+<ResponseField name="recoveryID" type="int">
+  Recovery ID (0-3) encoding y-coordinate parity and x-overflow
+</ResponseField>
+
+**RecoverPublicKey[P, B, S](suite *Suite[P, B, S], signature *Signature[S], message []byte) (*PublicKey[P, B, S], error)**
+
+Recovers the signer's public key from signature and message (SEC 1 v2.0 Section 4.1.6).
+
+<ParamField path="suite" type="*Suite[P, B, S]">
+  The ECDSA suite configuration
+</ParamField>
+
+<ParamField path="signature" type="*Signature[S]">
+  Signature with recovery ID
+</ParamField>
+
+<ParamField path="message" type="[]byte">
+  The original message
+</ParamField>
+
+**DigestToScalar[S](field algebra.PrimeField[S], digest []byte) (S, error)**
+
+Converts a message digest to a scalar per FIPS 186-5 Section 6.4.
+
+ECDSA properties:
+- **Standards compliant**: FIPS 186-5, SEC 1 v2.0
+- **Public key recovery**: Supports Bitcoin-style recovery
+- **Widely supported**: Compatible with existing ECDSA infrastructure
+
+### BLS Signatures
+
+Location: `pkg/signatures/bls/`
+
+Boneh-Lynn-Shacham signatures with aggregation support.
+
+```go
+const Name = "BLS"
+```
+
+**NewShortKeyScheme[P1, FE1, P2, FE2, E, S](curveFamily, rogueKeyAlg) (*Scheme[P1, FE1, P2, FE2, E, S], error)**
+
+Creates BLS with minimal public key size (G1: 48 bytes, signatures in G2: 96 bytes).
+
+<ParamField path="curveFamily" type="curves.PairingFriendlyFamily">
+  Pairing-friendly curve family (typically BLS12-381)
+</ParamField>
+
+<ParamField path="rogueKeyAlg" type="RogueKeyPreventionAlgorithm">
+  Protection against rogue key attacks (Basic, MessageAugmentation, or POP)
+</ParamField>
+
+**NewLongKeyScheme[P1, FE1, P2, FE2, E, S](curveFamily, rogueKeyAlg) (*Scheme[P2, FE2, P1, FE1, E, S], error)**
+
+Creates BLS with minimal signature size (G2: 96 bytes, signatures in G1: 48 bytes).
+
+#### Rogue Key Prevention
+
+<ParamField path="Basic" type="RogueKeyPreventionAlgorithm">
+  Requires distinct messages in aggregate signatures
+</ParamField>
+
+<ParamField path="MessageAugmentation" type="RogueKeyPreventionAlgorithm">
+  Prepends public key to message before signing
+</ParamField>
+
+<ParamField path="POP" type="RogueKeyPreventionAlgorithm">
+  Requires proof of possession for each public key
+</ParamField>
+
+#### Methods
+
+**Keygen(opts ...KeyGeneratorOption) (*KeyGenerator, error)**
+
+Creates key generator following IETF draft-irtf-cfrg-bls-signature-06 Section 2.3.
+
+**Signer(privateKey, opts ...SignerOption) (*Signer, error)**
+
+Creates signer for producing BLS signatures (Section 2.6).
+
+**Verifier(opts ...VerifierOption) (*Verifier, error)**
+
+Creates verifier for validating BLS signatures (Section 2.7).
+
+**AggregateSignatures(...*Signature) (*Signature, error)**
+
+Combines multiple BLS signatures via elliptic curve point addition (Section 2.8).
+
+BLS properties:
+- **Aggregatable**: Multiple signatures → single signature
+- **Short signatures**: 48 or 96 bytes depending on variant
+- **Batch verification**: Efficient verification of multiple signatures
+- **Threshold friendly**: Natural threshold signature support
+
+### Schnorr Signatures
+
+Location: `pkg/signatures/schnorrlike/schnorr/`
+
+Generic Schnorr signature scheme.
+
+```go
+const VariantType schnorrlike.VariantType = "Schnorr"
+```
+
+**NewScheme[GE, S](group, hashFunc, responseOperatorIsNegative, challengeElementsAreLittleEndian, shouldNegateNonce, prng) (*Scheme[GE, S], error)**
+
+Creates a configurable Schnorr signature scheme.
+
+<ParamField path="group" type="algebra.PrimeGroup[GE, S]">
+  Prime-order elliptic curve group
+</ParamField>
+
+<ParamField path="hashFunc" type="func() hash.Hash">
+  Hash function constructor for challenge computation
+</ParamField>
+
+<ParamField path="responseOperatorIsNegative" type="bool">
+  If true, uses s = k - ex instead of s = k + ex
+</ParamField>
+
+<ParamField path="challengeElementsAreLittleEndian" type="bool">
+  If true, reverses bytes before hashing
+</ParamField>
+
+<ParamField path="shouldNegateNonce" type="func(GE) bool">
+  Optional callback to enforce nonce parity (e.g., even y-coordinate)
+</ParamField>
+
+<ParamField path="prng" type="io.Reader">
+  Random source for nonce generation
+</ParamField>
+
+#### Variant Interface
+
+The Variant type encapsulates scheme-specific behavior:
+
+**ComputeNonceCommitment() (R GE, k S, err error)**
+
+Generates random nonce k and commitment R = k·G.
+
+**ComputeChallenge(nonceCommitment, publicKeyValue GE, message Message) (S, error)**
+
+Computes Fiat-Shamir challenge: e = H(R || P || m) mod n.
+
+**ComputeResponse(privateKeyValue, nonce, challenge S) (S, error)**
+
+Computes signature response: s = k ± e·x mod n.
+
+**SerializeSignature(signature *Signature[GE, S]) ([]byte, error)**
+
+Encodes the signature as (R || s) in native byte format.
+
+Schnorr properties:
+- **Provably secure**: EUF-CMA under ROM and DLP
+- **Deterministic or random**: Supports both nonce generation modes
+- **Linear signatures**: Enables multi-signatures and threshold signatures
+- **Simple verification**: Single scalar multiplication + addition
+
+#### BIP-340 Variant
+
+Location: `pkg/signatures/schnorrlike/bip340/`
+
+Bitcoin's Schnorr signature scheme (BIP-340) optimized for secp256k1.
+
+### Mina Variant
+
+Location: `pkg/signatures/schnorrlike/mina/`
+
+Mina Protocol's Schnorr variant using Poseidon hash and Pasta curves.
+
+## BIP-32 Key Derivation
+
+Location: `pkg/signatures/bip32.go`
+
+**DeriveChildKeys[PK, PKV, SH](publicKey PK, chainCode []byte, i uint32) (shift SH, childChainCode []byte, err error)**
+
+Derives child public keys from a parent public key (BIP-32 style derivation).
+
+<ParamField path="publicKey" type="PK">
+  Parent public key implementing AdditivelyDerivablePublicKey
+</ParamField>
+
+<ParamField path="chainCode" type="[]byte">
+  32-byte chain code from parent
+</ParamField>
+
+<ParamField path="i" type="uint32">
+  Child index (must be < 2^31 for non-hardened derivation)
+</ParamField>
+
+<ResponseField name="shift" type="SH">
+  Scalar to add to parent key: childPK = parentPK + shift·G
+</ResponseField>
+
+<ResponseField name="childChainCode" type="[]byte">
+  Chain code for the child key
+</ResponseField>
+
+Supports hierarchical deterministic key derivation for:
+- secp256k1 (Bitcoin/Ethereum): SHA-512 based
+- Other curves: BLAKE2b-XOF based
+
+## Type Aliases
+
+```go
+type Name string                    // Scheme identifier
+type PrivateKey[SK any] base.Equatable[SK]
+type PublicKey[PK any] interface {
+    base.Clonable[PK]
+    base.Hashable[PK]
+}
+type Message any
+type Signature[S any] interface {
+    base.Clonable[S]
+    base.Hashable[S]
+}
+```
+
+## Functional Options
+
+```go
+type KeyGeneratorOption[KG, SK, PK] = func(KG) error
+type SignerOption[SG, M, S] = func(SG) error
+type VerifierOption[VF, PK, M, S] = func(VF) error
+```

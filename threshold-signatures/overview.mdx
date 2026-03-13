@@ -1,0 +1,151 @@
+---
+title: Threshold Signatures Overview
+description: Understanding threshold signature schemes in Bron Crypto
+---
+
+## What are Threshold Signatures?
+
+Threshold signatures are a cryptographic primitive that allows a group of parties to collectively sign messages without any single party having access to the complete signing key. The secret key is distributed among multiple parties as "shares," and a threshold number of parties must cooperate to produce a valid signature.
+
+## Why Threshold Signatures Matter
+
+Threshold signatures provide several critical security benefits:
+
+<CardGroup cols={2}>
+  <Card title="No Single Point of Failure" icon="shield-halved">
+    The signing key never exists in one location, eliminating the risk of total key compromise from a single breach.
+  </Card>
+  <Card title="Fault Tolerance" icon="shield-check">
+    Systems remain operational even if some parties are offline or unavailable, as long as the threshold is met.
+  </Card>
+  <Card title="Distributed Trust" icon="users">
+    No single party can unilaterally sign messages, requiring cooperation and consensus.
+  </Card>
+  <Card title="Standard Signatures" icon="signature">
+    The resulting signatures are indistinguishable from regular signatures, requiring no protocol changes.
+  </Card>
+</CardGroup>
+
+## Key Concepts
+
+### Secret Sharing
+
+The private key is split into **shares** distributed among *n* parties. A **threshold** *t* defines the minimum number of shares needed to sign:
+
+- **t-of-n threshold**: Any *t* parties can cooperate to sign
+- **Qualified sets**: Groups of parties authorized to sign
+- **Access structures**: Define which combinations of parties can sign
+
+### Multi-Party Computation (MPC)
+
+Threshold signing uses MPC techniques to compute signatures without reconstructing the secret key:
+
+1. **Key Generation**: Distributed key generation (DKG) creates shares without a trusted dealer
+2. **Signing Protocol**: Interactive rounds where parties exchange messages
+3. **Signature Aggregation**: Partial signatures combine into a valid signature
+
+### Security Properties
+
+<AccordionGroup>
+  <Accordion title="Unforgeability">
+    Attackers cannot forge signatures even if they compromise up to *t-1* parties.
+  </Accordion>
+  <Accordion title="Robustness">
+    Honest parties can complete signing even if malicious parties try to disrupt the protocol.
+  </Accordion>
+  <Accordion title="Identifiable Abort">
+    If signing fails, malicious parties can be identified and excluded from future operations.
+  </Accordion>
+</AccordionGroup>
+
+## Supported Protocols
+
+Bron Crypto implements three threshold signature schemes, each based on different signature algorithms:
+
+<CardGroup cols={3}>
+  <Card title="Threshold Schnorr" icon="pen-nib" href="/threshold-signatures/schnorr">
+    **Lindell22** protocol for Schnorr signatures
+    - 3-round signing
+    - Identifiable abort
+    - EdDSA compatible
+  </Card>
+  <Card title="Threshold ECDSA" icon="key" href="/threshold-signatures/ecdsa">
+    **DKLs23** and **Lindell17** protocols
+    - Multiple variants
+    - Bitcoin/Ethereum compatible
+    - Production-ready
+  </Card>
+  <Card title="Threshold BLS" icon="fingerprint" href="/threshold-signatures/bls">
+    **Boldyreva02** protocol
+    - Non-interactive signing
+    - Signature aggregation
+    - Compact signatures
+  </Card>
+</CardGroup>
+
+## Architecture
+
+All threshold signing protocols in Bron Crypto follow a consistent architecture:
+
+```mermaid
+graph LR
+    A[DKG Protocol] --> B[Shard Creation]
+    B --> C[Signing Session]
+    C --> D[Partial Signatures]
+    D --> E[Aggregation]
+    E --> F[Final Signature]
+```
+
+### Common Components
+
+1. **Shard**: A party's secret key share and associated public information
+2. **PublicMaterial**: Verification vector and public key
+3. **Cosigner/Participant**: Protocol participant that produces partial signatures
+4. **Aggregator**: Combines partial signatures into the final signature
+
+## Design Philosophy
+
+<Note>
+  Bron Crypto's threshold signing protocols are **stateless** by design. Orchestration, networking, and broadcast channels are implemented separately, giving you full control over the system architecture.
+</Note>
+
+### Stateless Protocols
+
+The protocol implementations focus purely on cryptographic operations:
+
+- **No built-in networking**: Use your own transport layer
+- **No state management**: You control persistence and recovery
+- **No broadcast**: Implement Echo-Broadcast separately if needed (see `pkg/network/echo/`)
+
+### Modular Design
+
+Each protocol is split into composable packages:
+
+- **`keygen/`**: Convert DKG output into signing shards
+- **`signing/`**: Interactive signing protocol implementation
+- **Root package**: Type definitions and aggregation logic
+
+## Security Audit
+
+<Warning>
+  The threshold signing packages and all their dependencies have been audited by **Trail of Bits**. See the audit report in the `audits/` directory of the repository.
+</Warning>
+
+This library is intended for use by experienced cryptographers and developers who understand the security implications. While the core cryptographic operations use side-channel resistant primitives, the library is not designed to be fully side-channel resistant at the protocol level.
+
+## Next Steps
+
+<CardGroup cols={2}>
+  <Card title="Threshold Schnorr" icon="pen-nib" href="/threshold-signatures/schnorr">
+    Learn about the Lindell22 protocol for Schnorr signatures
+  </Card>
+  <Card title="Threshold ECDSA" icon="key" href="/threshold-signatures/ecdsa">
+    Explore DKLs23 and Lindell17 ECDSA protocols
+  </Card>
+  <Card title="Threshold BLS" icon="fingerprint" href="/threshold-signatures/bls">
+    Discover Boldyreva02 BLS threshold signatures
+  </Card>
+  <Card title="MPC Protocols" icon="network-wired" href="/advanced/mpc-protocols">
+    Understand distributed key generation and MPC protocols
+  </Card>
+</CardGroup>

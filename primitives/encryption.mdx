@@ -1,0 +1,433 @@
+---
+title: Encryption Schemes
+description: Public-key and homomorphic encryption schemes
+---
+
+Bron Crypto provides public-key encryption schemes with support for homomorphic operations, including Paillier encryption for additive homomorphism and HPKE (RFC 9180) for modern hybrid encryption.
+
+## Overview
+
+The encryption package defines generic interfaces for public-key encryption and provides implementations optimized for multi-party computation.
+
+## Core Interfaces
+
+### Scheme Interface
+
+All encryption schemes implement the `Scheme` interface:
+
+```go pkg/encryption/encryption.go
+type Scheme[
+    SK PrivateKey[SK], PK PublicKey[PK], M Plaintext, C Ciphertext[C], N Nonce,
+    KG KeyGenerator[SK, PK], ENC Encrypter[PK, M, C, N], DEC Decrypter[M, C],
+] interface {
+    Name() Name
+    Keygen(...KeyGeneratorOption[KG, SK, PK]) (KG, error)
+    Encrypter(...EncrypterOption[ENC, PK, M, C, N]) (ENC, error)
+    Decrypter(SK, ...DecrypterOption[DEC, M, C]) (DEC, error)
+}
+```
+
+### Key Generator
+
+```go pkg/encryption/encryption.go
+type KeyGenerator[SK PrivateKey[SK], PK PublicKey[PK]] interface {
+    Generate(prng io.Reader) (SK, PK, error)
+}
+
+type ExtendedKeyGenerator[SK PrivateKey[SK], PK PublicKey[PK]] interface {
+    KeyGenerator[SK, PK]
+    GenerateWithSeed(ikm []byte) (SK, PK, error)
+}
+```
+
+### Encrypter
+
+```go pkg/encryption/encryption.go
+type Encrypter[PK PublicKey[PK], M Plaintext, C Ciphertext[C], X any] interface {
+    Encrypt(plaintext M, receiver PK, prng io.Reader) (ciphertext C, nonceOrCapsuleEtc X, err error)
+}
+```
+
+### Decrypter
+
+```go pkg/encryption/encryption.go
+type Decrypter[M Plaintext, C Ciphertext[C]] interface {
+    Decrypt(ciphertext C) (plaintext M, err error)
+}
+```
+
+## Paillier Encryption
+
+Paillier is an **additive homomorphic** public-key encryption scheme. It allows computing on encrypted data:
+- `Enc(m1) * Enc(m2) = Enc(m1 + m2)`
+- `Enc(m)^k = Enc(k * m)`
+
+### Creating a Paillier Scheme
+
+```go
+import (
+    "crypto/rand"
+    "github.com/bronlabs/bron-crypto/pkg/encryption/paillier"
+)
+
+// Create the scheme
+scheme := paillier.NewScheme()
+
+// Generate keys (2048-bit modulus)
+keygen, err := scheme.Keygen()
+if err != nil {
+    return err
+}
+
+privateKey, publicKey, err := keygen.Generate(rand.Reader)
+if err != nil {
+    return err
+}
+```
+
+### Encrypting Data
+
+```go
+// Create an encrypter
+encrypter, err := scheme.Encrypter()
+if err != nil {
+    return err
+}
+
+// Encrypt a plaintext value
+plaintext := paillier.NewPlaintext(42, publicKey)
+ciphertext, nonce, err := encrypter.Encrypt(plaintext, publicKey, rand.Reader)
+if err != nil {
+    return err
+}
+```
+
+### Decrypting Data
+
+```go
+// Create a decrypter
+decrypter, err := scheme.Decrypter(privateKey)
+if err != nil {
+    return err
+}
+
+// Decrypt the ciphertext
+plaintext, err := decrypter.Decrypt(ciphertext)
+if err != nil {
+    return err
+}
+
+value := plaintext.Int()
+```
+
+### Homomorphic Operations
+
+#### Addition
+
+```go
+// Encrypt two values
+plaintext1 := paillier.NewPlaintext(10, publicKey)
+plaintext2 := paillier.NewPlaintext(32, publicKey)
+
+ciphertext1, _, _ := encrypter.Encrypt(plaintext1, publicKey, rand.Reader)
+ciphertext2, _, _ := encrypter.Encrypt(plaintext2, publicKey, rand.Reader)
+
+// Homomorphic addition: Enc(10) * Enc(32) = Enc(42)
+sumCiphertext := ciphertext1.Add(ciphertext2)
+
+// Decrypt the sum
+sumPlaintext, _ := decrypter.Decrypt(sumCiphertext)
+fmt.Println(sumPlaintext.Int()) // Output: 42
+```
+
+#### Scalar Multiplication
+
+```go
+// Encrypt a value
+plaintext := paillier.NewPlaintext(7, publicKey)
+ciphertext, _, _ := encrypter.Encrypt(plaintext, publicKey, rand.Reader)
+
+// Scalar multiplication: Enc(7)^6 = Enc(42)
+scalar := big.NewInt(6)
+productCiphertext := ciphertext.Act(scalar)
+
+// Decrypt the product
+productPlaintext, _ := decrypter.Decrypt(productCiphertext)
+fmt.Println(productPlaintext.Int()) // Output: 42
+```
+
+#### Shifting (Adding to Encrypted Value)
+
+```go
+// Shift an encrypted value by a plaintext
+encrypted := ciphertext  // Enc(10)
+shift := paillier.NewPlaintext(32, publicKey)
+
+// Shift: Enc(10) + 32 = Enc(42)
+shiftedCiphertext, err := encrypted.Shift(publicKey, shift)
+if err != nil {
+    return err
+}
+
+result, _ := decrypter.Decrypt(shiftedCiphertext)
+fmt.Println(result.Int()) // Output: 42
+```
+
+### Re-randomization
+
+Paillier ciphertexts can be re-randomized to break linkability:
+
+```go
+// Re-randomize a ciphertext
+newCiphertext, newNonce, err := ciphertext.ReRandomise(publicKey, rand.Reader)
+if err != nil {
+    return err
+}
+
+// The new ciphertext decrypts to the same plaintext
+plaintext, _ := decrypter.Decrypt(newCiphertext)
+```
+
+### Self-Encryption (CRT Optimization)
+
+For encrypting to your own key, use `SelfEncrypter` for significant performance improvement:
+
+```go
+// Create a self-encrypter (uses CRT for speed)
+selfEncrypter, err := scheme.SelfEncrypter(privateKey)
+if err != nil {
+    return err
+}
+
+plaintext := paillier.NewPlaintext(42, publicKey)
+ciphertext, nonce, err := selfEncrypter.SelfEncrypt(plaintext, rand.Reader)
+```
+
+### Key Size Options
+
+```go
+import "github.com/bronlabs/bron-crypto/pkg/base"
+
+// Generate 3072-bit keys for higher security
+keygen, err := scheme.Keygen(
+    func(kg *paillier.KeyGenerator) error {
+        kg.SetBitLength(3072)
+        return nil
+    },
+)
+
+// Minimum recommended: base.IFCKeyLength (2048 bits)
+```
+
+## HPKE (Hybrid Public Key Encryption)
+
+HPKE (RFC 9180) provides modern, standardized hybrid encryption combining KEM (Key Encapsulation Mechanism) with authenticated encryption.
+
+### Creating an HPKE Scheme
+
+```go
+import (
+    "github.com/bronlabs/bron-crypto/pkg/encryption/hpke"
+    "github.com/bronlabs/bron-crypto/pkg/base/curves/p256"
+)
+
+// Create cipher suite (KEM, KDF, AEAD)
+cipherSuite, err := hpke.NewCipherSuite(
+    hpke.DHKEM_P256_HKDF_SHA256,
+    hpke.KDF_HKDF_SHA256,
+    hpke.AEAD_AES_128_GCM,
+)
+if err != nil {
+    return err
+}
+
+// Create scheme with P-256 curve
+curve := p256.NewCurve()
+scheme, err := hpke.NewScheme(curve, cipherSuite)
+if err != nil {
+    return err
+}
+```
+
+### Key Generation
+
+```go
+// Generate a key pair
+keygen, err := scheme.Keygen()
+if err != nil {
+    return err
+}
+
+privateKey, publicKey, err := keygen.Generate(rand.Reader)
+if err != nil {
+    return err
+}
+```
+
+### Base Mode (Unauthenticated)
+
+```go
+// Encrypt a message (Base mode - no sender authentication)
+encrypter, err := scheme.Encrypter()
+if err != nil {
+    return err
+}
+
+message := []byte("secret message")
+ciphertext, capsule, err := encrypter.Encrypt(message, publicKey, rand.Reader)
+if err != nil {
+    return err
+}
+
+// Decrypt the message
+decrypter, err := scheme.Decrypter(
+    privateKey,
+    hpke.DecryptingWithCapsule(capsule),
+)
+if err != nil {
+    return err
+}
+
+plaintext, err := decrypter.Decrypt(ciphertext)
+if err != nil {
+    return err
+}
+```
+
+### Auth Mode (Sender Authentication)
+
+```go
+// Generate sender's key pair
+senderPrivateKey, senderPublicKey, _ := keygen.Generate(rand.Reader)
+
+// Encrypt with sender authentication
+encrypter, err := scheme.Encrypter(
+    hpke.EncryptingWithAuthentication(senderPrivateKey),
+)
+if err != nil {
+    return err
+}
+
+ciphertext, capsule, err := encrypter.Encrypt(message, publicKey, rand.Reader)
+
+// Decrypt with sender verification
+decrypter, err := scheme.Decrypter(
+    privateKey,
+    hpke.DecryptingWithCapsule(capsule),
+    hpke.DecryptingWithAuthentication(senderPublicKey),
+)
+
+plaintext, err := decrypter.Decrypt(ciphertext)
+```
+
+### PSK Mode (Pre-Shared Key)
+
+```go
+// Shared secret key and ID
+psk := []byte("pre-shared secret key")
+pskID := []byte("key-identifier")
+
+// Encrypt with PSK
+encrypter, err := scheme.Encrypter(
+    hpke.EncryptingWithPreSharedKey(psk, pskID),
+)
+ciphertext, capsule, err := encrypter.Encrypt(message, publicKey, rand.Reader)
+
+// Decrypt with PSK
+decrypter, err := scheme.Decrypter(
+    privateKey,
+    hpke.DecryptingWithCapsule(capsule),
+    hpke.DecryptingWithPreSharedKey(psk, pskID),
+)
+plaintext, err := decrypter.Decrypt(ciphertext)
+```
+
+### Application Info
+
+Bind encryption to application-specific context:
+
+```go
+info := []byte("MyApp-v1-UserProfile")
+
+encrypter, err := scheme.Encrypter(
+    hpke.EncryptingWithApplicationInfo(info),
+)
+
+decrypter, err := scheme.Decrypter(
+    privateKey,
+    hpke.DecryptingWithCapsule(capsule),
+    hpke.DecryptingWithApplicationInfo(info), // Must match
+)
+```
+
+### Supported Cipher Suites
+
+#### KEMs
+- `DHKEM_P256_HKDF_SHA256`: NIST P-256 with HKDF-SHA256
+- `DHKEM_X25519_HKDF_SHA256`: X25519 with HKDF-SHA256
+
+#### KDFs
+- `KDF_HKDF_SHA256`: HKDF with SHA-256
+- `KDF_HKDF_SHA512`: HKDF with SHA-512
+
+#### AEADs
+- `AEAD_AES_128_GCM`: AES-128-GCM
+- `AEAD_AES_256_GCM`: AES-256-GCM
+- `AEAD_CHACHA_20_POLY_1305`: ChaCha20-Poly1305
+
+## Homomorphic Encryption Interface
+
+The generic interface for homomorphic encryption:
+
+```go pkg/encryption/encryption.go
+type HomomorphicCiphertext[C Ciphertext[C], CV algebra.MonoidElement[CV], S algebra.NatLike[S]] interface {
+    Ciphertext[C]
+    algebra.HomomorphicLike[C, CV]
+    algebra.Actable[C, S]
+}
+
+type ShiftTypeCiphertext[
+    C Ciphertext[C], CV algebra.GroupElement[CV],
+    M Plaintext, PK PublicKey[PK], N interface {
+        Nonce
+        algebra.Operand[N]
+    }, S algebra.NatLike[S],
+] interface {
+    HomomorphicCiphertext[C, CV, S]
+    ReRandomisableCiphertext[C, N, PK]
+    Shift(PK, M) (C, error)
+}
+```
+
+## Security Considerations
+
+### Paillier
+- **Security assumption**: Decisional Composite Residuosity (DCR) assumption
+- **Key size**: Minimum 2048-bit modulus recommended (equivalent to ~112-bit security)
+- **Ciphertext expansion**: Ciphertexts are twice the size of the modulus
+- **Malleability**: Paillier is multiplicatively homomorphic, making it malleable by design
+- **Use with proofs**: Always use zero-knowledge proofs to prevent malleability attacks in protocols
+
+### HPKE
+- **Standards compliance**: Follows RFC 9180
+- **Mode selection**:
+  - Use **Auth** mode when sender authentication is required
+  - Use **PSK** mode for defense-in-depth with pre-shared keys
+  - Use **Base** mode only when sender anonymity is required
+- **Nonce handling**: HPKE manages nonces internally; no external nonce management needed
+- **Context separation**: Use different `info` values for different purposes
+
+## Best Practices
+
+1. **Key management**: Protect private keys with appropriate key management systems
+2. **Randomness**: Always use cryptographically secure random number generators
+3. **Paillier in MPC**: Combine with zero-knowledge proofs to ensure honest behavior
+4. **HPKE modes**: Choose the appropriate authentication mode for your threat model
+5. **Re-randomization**: Use re-randomization in Paillier to break ciphertext linkability
+6. **Parameter selection**: Use recommended key sizes and cipher suites
+
+## Related
+
+- [Commitment Schemes](/primitives/commitments) - For hiding values without encryption
+- [Zero-Knowledge Proofs](/primitives/proofs) - Essential for secure Paillier-based protocols
+- [Signature Schemes](/primitives/signatures) - For authenticating encrypted messages

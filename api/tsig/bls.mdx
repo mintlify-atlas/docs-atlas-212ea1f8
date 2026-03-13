@@ -1,0 +1,466 @@
+---
+title: "Threshold BLS (Boldyreva02)"
+description: "API reference for threshold BLS signatures using the Boldyreva 2002 protocol"
+---
+
+## Overview
+
+The `boldyreva02` package implements the Boldyreva threshold BLS signature scheme, providing:
+
+- **Non-interactive signing** - each party independently produces a partial signature
+- **Efficient aggregation** - partial signatures combine via simple addition
+- **Two key variants** - short keys (G1 public keys) or long keys (G2 public keys)
+- **Rogue key prevention** - supports Basic, MessageAugmentation, and POP algorithms
+
+**Package Import**: `github.com/bronlabs/bron-crypto/pkg/mpc/tsig/tbls/boldyreva02`
+
+**Reference**: Boldyreva, "Threshold Signatures, Multisignatures and Blind Signatures Based on the Gap-Diffie-Hellman-Group Signature Scheme" (2002)
+
+## Core Types
+
+### Shard
+
+A party's secret share in the Boldyreva threshold BLS signature scheme.
+
+```go
+type Shard[
+    PK curves.PairingFriendlyPoint[PK, PKFE, SG, SGFE, E, S], PKFE algebra.FieldElement[PKFE],
+    SG curves.PairingFriendlyPoint[SG, SGFE, PK, PKFE, E, S], SGFE algebra.FieldElement[SGFE],
+    E algebra.MultiplicativeGroupElement[E], S algebra.PrimeFieldElement[S],
+] = tbls.Shard[PK, PKFE, SG, SGFE, E, S]
+```
+
+Alias for `tbls.Shard`.
+
+#### Methods
+
+<ParamField path="Share()" type="*feldman.Share[S]">
+  Returns the party's Feldman share of the secret key.
+</ParamField>
+
+<ParamField path="PublicKey()" type="*bls.PublicKey[PK, PKFE, SG, SGFE, E, S]">
+  Returns the combined BLS public key.
+</ParamField>
+
+<ParamField path="AccessStructure()" type="*threshold.Threshold">
+  Returns the threshold access structure.
+</ParamField>
+
+<ParamField path="PartialPublicKeys()" type="ds.Map[sharing.ID, *bls.PublicKey[PK, PKFE, SG, SGFE, E, S]]">
+  Returns the map of partial public keys for all parties.
+</ParamField>
+
+<ParamField path="VerificationVector()" type="*feldman.VerificationVector[PK, S]">
+  Returns the Feldman verification vector.
+</ParamField>
+
+<ParamField path="AsBLSPrivateKey()" type="(*bls.PrivateKey[PK, PKFE, SG, SGFE, E, S], error)">
+  Converts the shard to a BLS private key for single-party operations.
+</ParamField>
+
+<ParamField path="AsAdditiveBLSPrivateKey(quorum *unanimity.Unanimity)" type="(*bls.PrivateKey[PK, PKFE, SG, SGFE, E, S], error)">
+  Converts the shard to an additive BLS private key share for the given quorum.
+</ParamField>
+
+<ParamField path="PublicKeyMaterial()" type="*PublicMaterial[PK, PKFE, SG, SGFE, E, S]">
+  Extracts the public material from the shard.
+</ParamField>
+
+### PublicMaterial
+
+Public cryptographic material for the Boldyreva threshold BLS scheme.
+
+```go
+type PublicMaterial[
+    PK curves.PairingFriendlyPoint[PK, PKFE, SG, SGFE, E, S], PKFE algebra.FieldElement[PKFE],
+    SG curves.PairingFriendlyPoint[SG, SGFE, PK, PKFE, E, S], SGFE algebra.FieldElement[SGFE],
+    E algebra.MultiplicativeGroupElement[E], S algebra.PrimeFieldElement[S],
+] = tbls.PublicMaterial[PK, PKFE, SG, SGFE, E, S]
+```
+
+<ParamField path="PublicKey()" type="*bls.PublicKey[PK, PKFE, SG, SGFE, E, S]">
+  Returns the combined BLS public key.
+</ParamField>
+
+<ParamField path="AccessStructure()" type="*threshold.Threshold">
+  Returns the threshold access structure.
+</ParamField>
+
+<ParamField path="PartialPublicKeys()" type="ds.Map[sharing.ID, *bls.PublicKey[PK, PKFE, SG, SGFE, E, S]]">
+  Returns the map of partial public keys indexed by party ID.
+</ParamField>
+
+<ParamField path="AdditivePartialPublicKeys(quorum *unanimity.Unanimity)" type="(ds.Map[sharing.ID, *bls.PublicKey[PK, PKFE, SG, SGFE, E, S]], error)">
+  Returns additive partial public keys for the given quorum.
+</ParamField>
+
+### PartialSignature
+
+A partial BLS signature produced by a single party.
+
+```go
+type PartialSignature[
+    Sig curves.PairingFriendlyPoint[Sig, SigFE, PK, PKFE, E, S], SigFE algebra.FieldElement[SigFE],
+    PK curves.PairingFriendlyPoint[PK, PKFE, Sig, SigFE, E, S], PKFE algebra.FieldElement[PKFE],
+    E algebra.MultiplicativeGroupElement[E], S algebra.PrimeFieldElement[S],
+] struct {
+    SigmaI    *bls.Signature[Sig, SigFE, PK, PKFE, E, S]
+    SigmaPopI *bls.Signature[Sig, SigFE, PK, PKFE, E, S]
+}
+```
+
+#### Fields
+
+<ParamField path="SigmaI" type="*bls.Signature[Sig, SigFE, PK, PKFE, E, S]">
+  The partial signature on the message.
+</ParamField>
+
+<ParamField path="SigmaPopI" type="*bls.Signature[Sig, SigFE, PK, PKFE, E, S]">
+  The proof-of-possession signature (present only when using POP algorithm).
+</ParamField>
+
+#### Methods
+
+<ParamField path="Equal(other *PartialSignature)" type="bool">
+  Returns true if two partial signatures are equal.
+</ParamField>
+
+<ParamField path="Bytes()" type="[]byte">
+  Returns the byte representation (concatenates SigmaI and SigmaPopI).
+</ParamField>
+
+## Key Generation
+
+**Package Import**: `github.com/bronlabs/bron-crypto/pkg/mpc/tsig/tbls/boldyreva02/keygen`
+
+### DKGOutput
+
+```go
+type DKGOutput[
+    PK curves.PairingFriendlyPoint[PK, PKFE, SG, SGFE, E, S], PKFE algebra.FieldElement[PKFE],
+    SG curves.PairingFriendlyPoint[SG, SGFE, PK, PKFE, E, S], SGFE algebra.FieldElement[SGFE],
+    E algebra.MultiplicativeGroupElement[E], S algebra.PrimeFieldElement[S],
+] = gennaro.DKGOutput[PK, S]
+```
+
+### NewShortKeyShard
+
+```go
+func NewShortKeyShard[
+    PK curves.PairingFriendlyPoint[PK, PKFE, SG, SGFE, E, S], PKFE algebra.FieldElement[PKFE],
+    SG curves.PairingFriendlyPoint[SG, SGFE, PK, PKFE, E, S], SGFE algebra.FieldElement[SGFE],
+    E algebra.MultiplicativeGroupElement[E], S algebra.PrimeFieldElement[S],
+](
+    output *gennaro.DKGOutput[PK, S],
+) (*tbls.Shard[PK, PKFE, SG, SGFE, E, S], error)
+```
+
+Creates a threshold BLS shard for the **short key variant** from DKG output.
+
+In the short key variant:
+- **Public keys are in G1** (smaller, ~48 bytes for BLS12-381)
+- **Signatures are in G2** (larger, ~96 bytes for BLS12-381)
+- Best for scenarios where public keys are transmitted frequently
+
+<ParamField path="output" type="*gennaro.DKGOutput[PK, S]" required>
+  The output from a Gennaro DKG protocol execution.
+</ParamField>
+
+**Returns**: A new short key `Shard` or an error.
+
+### NewLongKeyShard
+
+```go
+func NewLongKeyShard[
+    PK curves.PairingFriendlyPoint[PK, PKFE, SG, SGFE, E, S], PKFE algebra.FieldElement[PKFE],
+    SG curves.PairingFriendlyPoint[SG, SGFE, PK, PKFE, E, S], SGFE algebra.FieldElement[SGFE],
+    E algebra.MultiplicativeGroupElement[E], S algebra.PrimeFieldElement[S],
+](
+    output *gennaro.DKGOutput[PK, S],
+) (*tbls.Shard[PK, PKFE, SG, SGFE, E, S], error)
+```
+
+Creates a threshold BLS shard for the **long key variant** from DKG output.
+
+In the long key variant:
+- **Public keys are in G2** (larger, ~96 bytes for BLS12-381)
+- **Signatures are in G1** (smaller, ~48 bytes for BLS12-381)
+- Best for scenarios where signatures are transmitted frequently
+
+<ParamField path="output" type="*gennaro.DKGOutput[PK, S]" required>
+  The output from a Gennaro DKG protocol execution.
+</ParamField>
+
+**Returns**: A new long key `Shard` or an error.
+
+## Signing Protocol
+
+**Package Import**: `github.com/bronlabs/bron-crypto/pkg/mpc/tsig/tbls/boldyreva02/signing`
+
+### Cosigner
+
+A participant in the Boldyreva threshold BLS signing protocol.
+
+```go
+type Cosigner[
+    PK curves.PairingFriendlyPoint[PK, PKFE, SG, SGFE, E, S], PKFE algebra.FieldElement[PKFE],
+    SG curves.PairingFriendlyPoint[SG, SGFE, PK, PKFE, E, S], SGFE algebra.FieldElement[SGFE],
+    E algebra.MultiplicativeGroupElement[E], S algebra.PrimeFieldElement[S],
+] struct {
+    // private fields
+}
+```
+
+#### Methods
+
+<ParamField path="SharingID()" type="sharing.ID">
+  Returns the sharing identifier for this cosigner's share.
+</ParamField>
+
+<ParamField path="Quorum()" type="network.Quorum">
+  Returns the set of parties participating in this signing session.
+</ParamField>
+
+<ParamField path="Shard()" type="*boldyreva02.Shard[PK, PKFE, SG, SGFE, E, S]">
+  Returns the cosigner's secret shard.
+</ParamField>
+
+<ParamField path="Variant()" type="bls.Variant">
+  Returns the BLS variant (ShortKey or LongKey).
+</ParamField>
+
+<ParamField path="TargetRogueKeyPreventionAlgorithm()" type="bls.RogueKeyPreventionAlgorithm">
+  Returns the rogue key prevention algorithm (Basic, MessageAugmentation, or POP).
+</ParamField>
+
+<ParamField path="ProducePartialSignature(message []byte)" type="(*boldyreva02.PartialSignature[SG, SGFE, PK, PKFE, E, S], error)">
+  Generates a partial BLS signature on the given message. Can only be called once (in round 1).
+</ParamField>
+
+### NewShortKeyCosigner
+
+```go
+func NewShortKeyCosigner[
+    P1 curves.PairingFriendlyPoint[P1, FE1, P2, FE2, E, S], FE1 algebra.FieldElement[FE1],
+    P2 curves.PairingFriendlyPoint[P2, FE2, P1, FE1, E, S], FE2 algebra.FieldElement[FE2],
+    E algebra.MultiplicativeGroupElement[E], S algebra.PrimeFieldElement[S],
+](
+    ctx *session.Context,
+    curveFamily curves.PairingFriendlyFamily[P1, FE1, P2, FE2, E, S],
+    shard *boldyreva02.Shard[P1, FE1, P2, FE2, E, S],
+    rogueKeyAlg bls.RogueKeyPreventionAlgorithm,
+) (*Cosigner[P1, FE1, P2, FE2, E, S], error)
+```
+
+Creates a new cosigner for the **short key variant**.
+
+<ParamField path="ctx" type="*session.Context" required>
+  The session context containing session ID, party ID, quorum, and transcript.
+</ParamField>
+
+<ParamField path="curveFamily" type="curves.PairingFriendlyFamily" required>
+  The pairing-friendly curve family (e.g., BLS12-381).
+</ParamField>
+
+<ParamField path="shard" type="*boldyreva02.Shard" required>
+  The party's secret shard.
+</ParamField>
+
+<ParamField path="rogueKeyAlg" type="bls.RogueKeyPreventionAlgorithm" required>
+  The rogue key prevention algorithm: `bls.Basic`, `bls.MessageAugmentation`, or `bls.POP`.
+</ParamField>
+
+### NewLongKeyCosigner
+
+```go
+func NewLongKeyCosigner[
+    P1 curves.PairingFriendlyPoint[P1, FE1, P2, FE2, E, S], FE1 algebra.FieldElement[FE1],
+    P2 curves.PairingFriendlyPoint[P2, FE2, P1, FE1, E, S], FE2 algebra.FieldElement[FE2],
+    E algebra.MultiplicativeGroupElement[E], S algebra.PrimeFieldElement[S],
+](
+    ctx *session.Context,
+    curveFamily curves.PairingFriendlyFamily[P1, FE1, P2, FE2, E, S],
+    shard *boldyreva02.Shard[P2, FE2, P1, FE1, E, S],
+    rogueKeyAlg bls.RogueKeyPreventionAlgorithm,
+) (*Cosigner[P2, FE2, P1, FE1, E, S], error)
+```
+
+Creates a new cosigner for the **long key variant**.
+
+Parameters are the same as `NewShortKeyCosigner`, but the shard must be a long key shard.
+
+### Aggregator
+
+Collects and combines partial BLS signatures into a complete threshold signature.
+
+```go
+type Aggregator[
+    PK curves.PairingFriendlyPoint[PK, PKFE, SG, SGFE, E, S], PKFE algebra.FieldElement[PKFE],
+    SG curves.PairingFriendlyPoint[SG, SGFE, PK, PKFE, E, S], SGFE algebra.FieldElement[SGFE],
+    E algebra.MultiplicativeGroupElement[E], S algebra.PrimeFieldElement[S],
+] struct {
+    // private fields
+}
+```
+
+#### Methods
+
+<ParamField path="PublicKeyMaterial()" type="*boldyreva02.PublicMaterial[PK, PKFE, SG, SGFE, E, S]">
+  Returns the public cryptographic material.
+</ParamField>
+
+<ParamField path="Aggregate(partialSigs network.RoundMessages[*boldyreva02.PartialSignature[SG, SGFE, PK, PKFE, E, S]], message []byte)" type="(*bls.Signature[SG, SGFE, PK, PKFE, E, S], error)">
+  Combines partial signatures into a complete BLS signature. Verifies each partial signature before aggregation. For POP algorithm, also verifies proof-of-possession signatures.
+</ParamField>
+
+### NewShortKeyAggregator
+
+```go
+func NewShortKeyAggregator[
+    P1 curves.PairingFriendlyPoint[P1, FE1, P2, FE2, E, S], FE1 algebra.FieldElement[FE1],
+    P2 curves.PairingFriendlyPoint[P2, FE2, P1, FE1, E, S], FE2 algebra.FieldElement[FE2],
+    E algebra.MultiplicativeGroupElement[E], S algebra.PrimeFieldElement[S],
+](
+    curveFamily curves.PairingFriendlyFamily[P1, FE1, P2, FE2, E, S],
+    publicMaterial *boldyreva02.PublicMaterial[P1, FE1, P2, FE2, E, S],
+    rogueKeyAlg bls.RogueKeyPreventionAlgorithm,
+) (*Aggregator[P1, FE1, P2, FE2, E, S], error)
+```
+
+Creates a new aggregator for the **short key variant**.
+
+<ParamField path="curveFamily" type="curves.PairingFriendlyFamily" required>
+  The pairing-friendly curve family.
+</ParamField>
+
+<ParamField path="publicMaterial" type="*boldyreva02.PublicMaterial" required>
+  The public cryptographic material.
+</ParamField>
+
+<ParamField path="rogueKeyAlg" type="bls.RogueKeyPreventionAlgorithm" required>
+  The rogue key prevention algorithm.
+</ParamField>
+
+### NewLongKeyAggregator
+
+```go
+func NewLongKeyAggregator[
+    P1 curves.PairingFriendlyPoint[P1, FE1, P2, FE2, E, S], FE1 algebra.FieldElement[FE1],
+    P2 curves.PairingFriendlyPoint[P2, FE2, P1, FE1, E, S], FE2 algebra.FieldElement[FE2],
+    E algebra.MultiplicativeGroupElement[E], S algebra.PrimeFieldElement[S],
+](
+    curveFamily curves.PairingFriendlyFamily[P1, FE1, P2, FE2, E, S],
+    publicMaterial *boldyreva02.PublicMaterial[P2, FE2, P1, FE1, E, S],
+    rogueKeyAlg bls.RogueKeyPreventionAlgorithm,
+) (*Aggregator[P2, FE2, P1, FE1, E, S], error)
+```
+
+Creates a new aggregator for the **long key variant**.
+
+## Rogue Key Prevention Algorithms
+
+Boldyreva02 supports three algorithms to prevent rogue key attacks:
+
+### 1. Basic
+
+```go
+bls.Basic
+```
+
+- **No additional protection**
+- Vulnerable to rogue key attacks in multi-signature scenarios
+- Only safe when all public keys are known to be honestly generated
+
+### 2. Message Augmentation
+
+```go
+bls.MessageAugmentation
+```
+
+- Augments the message with the public key before signing
+- Prevents rogue key attacks without proof-of-possession
+- Slightly larger messages
+
+### 3. Proof of Possession (POP)
+
+```go
+bls.POP
+```
+
+- Each party proves knowledge of their secret key
+- Most common approach in practice
+- Requires additional POP signature in partial signatures
+
+## Errors
+
+```go
+var (
+    ErrInvalidArgument = errs.New("invalid argument")
+    ErrRound           = errs.New("round error")
+)
+```
+
+## Usage Example
+
+```go
+import (
+    "github.com/bronlabs/bron-crypto/pkg/mpc/tsig/tbls/boldyreva02"
+    "github.com/bronlabs/bron-crypto/pkg/mpc/tsig/tbls/boldyreva02/keygen"
+    "github.com/bronlabs/bron-crypto/pkg/mpc/tsig/tbls/boldyreva02/signing"
+    "github.com/bronlabs/bron-crypto/pkg/signatures/bls"
+)
+
+// 1. Create shard from DKG output (short key variant)
+shard, err := keygen.NewShortKeyShard(dkgOutput)
+if err != nil {
+    return err
+}
+
+// 2. Create cosigner with POP algorithm
+cosigner, err := signing.NewShortKeyCosigner(
+    sessionCtx,
+    curveFamily,
+    shard,
+    bls.POP,
+)
+if err != nil {
+    return err
+}
+
+// 3. Each party produces partial signature (non-interactive)
+partialSig, err := cosigner.ProducePartialSignature(message)
+if err != nil {
+    return err
+}
+
+// 4. Aggregate partial signatures
+aggregator, err := signing.NewShortKeyAggregator(
+    curveFamily,
+    publicMaterial,
+    bls.POP,
+)
+finalSig, err := aggregator.Aggregate(partialSignatures, message)
+if err != nil {
+    return err
+}
+```
+
+## Key Variant Selection
+
+Choose between short and long key variants based on your use case:
+
+| Use Case | Recommended Variant | Reason |
+|----------|-------------------|--------|
+| **Blockchain validators** | Short key | Public keys stored on-chain, signatures ephemeral |
+| **Certificate signing** | Long key | Public keys in certificates (long-lived), signatures verified frequently |
+| **API authentication** | Short key | Public keys cached, signatures sent with each request |
+| **Document signing** | Long key | Signatures embedded in documents (long-lived) |
+
+## Type Parameters
+
+- `PK`: Public key group point type (G1 for short key, G2 for long key)
+- `PKFE`: Public key field element type
+- `SG`: Signature group point type (G2 for short key, G1 for long key)
+- `SGFE`: Signature field element type
+- `E`: Pairing target group element type (GT)
+- `S`: Scalar field element type

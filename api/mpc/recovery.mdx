@@ -1,0 +1,586 @@
+---
+title: "Share Recovery"
+description: "API reference for share recovery protocol"
+---
+
+## Overview
+
+The `recovery` package provides a protocol for reconstructing a missing party's Feldman share as described in "Proactive Secret Sharing". Parties collaboratively blind a fresh sharing, offset it to the missing index, and interpolate the blinded shares to restore the lost value.
+
+**Package**: `github.com/bronlabs/bron-crypto/pkg/mpc/recovery`
+
+**Purpose**: Enables recovery of a lost or corrupted share without revealing any information about the shares of the recovering parties. This is critical for long-term secret storage systems where parties may fail or lose their shares.
+
+## Key Concepts
+
+### Why Recover Shares?
+
+- **Fault Tolerance**: Restore lost shares due to hardware failure, data corruption, or party unavailability
+- **Maintain Threshold**: Keep the system operational after share loss
+- **Privacy Preservation**: Recover shares without revealing helper parties' shares
+
+### How It Works
+
+1. **Blinding**: Each recoverer generates a random Feldman sharing with value zero at the missing party's index
+2. **Combining**: Recoverers add their blind shares to their original shares
+3. **Interpolation**: The recovering party (mislayer) interpolates the blinded shares to reconstruct their share
+4. **Verification**: The reconstructed share is verified against the original verification vector
+
+---
+
+## Core Types
+
+### Output
+
+```go
+type Output[G algebra.PrimeGroupElement[G, S], S algebra.PrimeFieldElement[S]] struct {
+    // contains filtered or unexported fields
+}
+```
+
+Contains the recovered share and verification information.
+
+#### Methods
+
+**Share**
+```go
+func (out *Output[G, S]) Share() *feldman.Share[S]
+```
+
+Returns the recovered Feldman share.
+
+**Location**: pkg/mpc/recovery/recovery.go:13
+
+**Verification**
+```go
+func (out *Output[G, S]) Verification() feldman.VerificationVector[G, S]
+```
+
+Returns the verification vector for validating the recovered share.
+
+**Location**: pkg/mpc/recovery/recovery.go:17
+
+---
+
+## Recoverer
+
+```go
+type Recoverer[G algebra.PrimeGroupElement[G, S], S algebra.PrimeFieldElement[S]] struct {
+    // contains filtered or unexported fields
+}
+```
+
+Orchestrates recovery of a missing party's share. This role is taken by parties that still have their shares and are helping to recover the lost share.
+
+### NewRecoverer
+
+```go
+func NewRecoverer[
+    G algebra.PrimeGroupElement[G, S], S algebra.PrimeFieldElement[S],
+](
+    ctx *session.Context,
+    mislayerID sharing.ID,
+    shard *tsig.BaseShard[G, S],
+    prng io.Reader,
+) (*Recoverer[G, S], error)
+```
+
+Creates a recoverer that helps reconstruct the mislayer's share.
+
+**Parameters:**
+- `ctx` - Session context with established seeds and transcript
+- `mislayerID` - ID of the party whose share needs to be recovered
+- `shard` - This recoverer's current shard (share + verification vector)
+- `prng` - Cryptographic random number generator
+
+**Returns:**
+- Recoverer ready to execute the recovery protocol
+- Error if arguments are invalid or if mislayerID is not in the quorum
+
+**Validation:**
+- `mislayerID` must be in the session quorum
+- Current holder must not be the mislayer
+- Quorum must be a subset of the access structure's shareholders
+
+**Location**: pkg/mpc/recovery/recoverer.go:34
+
+### Methods
+
+#### SharingID
+
+```go
+func (r *Recoverer[G, S]) SharingID() sharing.ID
+```
+
+Returns the identifier of the share being recovered.
+
+**Location**: pkg/mpc/recovery/recoverer.go:74
+
+---
+
+## Mislayer
+
+```go
+type Mislayer[G algebra.PrimeGroupElement[G, S], S algebra.PrimeFieldElement[S]] struct {
+    // contains filtered or unexported fields
+}
+```
+
+Represents the party that lost their share and needs to recover it.
+
+### NewMislayer
+
+```go
+func NewMislayer[
+    G algebra.PrimeGroupElement[G, S], S algebra.PrimeFieldElement[S],
+](
+    ctx *session.Context,
+    as *threshold.Threshold,
+    group algebra.PrimeGroup[G, S],
+) (*Mislayer[G, S], error)
+```
+
+Creates a mislayer participant that receives and reconstructs their lost share.
+
+**Parameters:**
+- `ctx` - Session context
+- `as` - Threshold access structure defining the sharing parameters
+- `group` - Prime group used for verification vectors
+
+**Returns:**
+- Mislayer ready to receive recovery data
+- Error if arguments are invalid
+
+---
+
+## Protocol Rounds
+
+### Recoverer Protocol
+
+#### Round1
+
+```go
+func (r *Recoverer[G, S]) Round1() (
+    *Round1Broadcast[G, S],
+    network.OutgoingUnicasts[*Round1P2P[G, S]],
+    error,
+)
+```
+
+Blinds the dealer polynomial and distributes blinded shares.
+
+**Algorithm:**
+1. Generate a random Feldman sharing
+2. Extract the share for the mislayer's index (shift value)
+3. Subtract the shift from all shares so the mislayer's share becomes zero
+4. Broadcast the shifted verification vector
+5. Send blinded shares to other recoverers
+
+**Returns:**
+- `broadcast` - Blind verification vector for all parties
+- `unicasts` - Blinded shares for each recoverer
+- `error` - Error if dealing or share extraction fails
+
+**Location**: pkg/mpc/recovery/rounds.go:15
+
+#### Round2
+
+```go
+func (r *Recoverer[G, S]) Round2(
+    r1b network.RoundMessages[*Round1Broadcast[G, S]],
+    r1u network.RoundMessages[*Round1P2P[G, S]],
+) (network.OutgoingUnicasts[*Round2P2P[G, S]], error)
+```
+
+Aggregates blinded shares and publishes the original verification vector.
+
+**Algorithm:**
+1. Add own blind share to original share
+2. For each recoverer:
+   - Verify their blind verification vector evaluates to zero at mislayer's index
+   - Verify their blind share against their verification vector
+   - Add their blind share to the accumulator
+3. Send blinded+original share to mislayer along with verification vector
+
+**Parameters:**
+- `r1b` - Broadcast messages from Round 1 (verification vectors)
+- `r1u` - Unicast messages from Round 1 (blind shares)
+
+**Returns:**
+- Unicast message to mislayer containing blinded share and verification vector
+- Error if verification fails (returns identifiable abort with party ID)
+
+**Location**: pkg/mpc/recovery/rounds.go:52
+
+### Mislayer Protocol
+
+#### Round3
+
+```go
+func (m *Mislayer[G, S]) Round3(
+    r2u network.RoundMessages[*Round2P2P[G, S]],
+) (output *Output[G, S], err error)
+```
+
+Interpolates the blinded shares to reconstruct the missing share.
+
+**Algorithm:**
+1. Collect blinded shares from all recoverers
+2. Verify all parties sent the same verification vector
+3. Perform Lagrange interpolation to compute share value at mislayer's index
+4. Verify the reconstructed share against the verification vector
+
+**Parameters:**
+- `r2u` - Unicast messages from Round 2 containing blinded shares and verification vectors
+
+**Returns:**
+- `output` - Recovered share and verification vector
+- `error` - Abort if interpolation fails or verification fails
+
+**Location**: pkg/mpc/recovery/rounds.go:88
+
+---
+
+## Runner Interfaces
+
+### NewRecovererRunner
+
+```go
+func NewRecovererRunner[G algebra.PrimeGroupElement[G, S], S algebra.PrimeFieldElement[S]](
+    ctx *session.Context,
+    mislayerID sharing.ID,
+    baseShard *tsig.BaseShard[G, S],
+    prng io.Reader,
+) (network.Runner[any], error)
+```
+
+Constructs a network runner for a recoverer party.
+
+**Parameters:**
+- `ctx` - Session context
+- `mislayerID` - ID of the party to recover
+- `baseShard` - This party's current shard
+- `prng` - Random number generator
+
+**Returns:**
+- Runner that executes the recoverer protocol
+- Returns `nil` output (recoverers don't receive output)
+
+**Location**: pkg/mpc/recovery/runner.go:32
+
+### NewMislayerRunner
+
+```go
+func NewMislayerRunner[G algebra.PrimeGroupElement[G, S], S algebra.PrimeFieldElement[S]](
+    ctx *session.Context,
+    as *threshold.Threshold,
+    group algebra.PrimeGroup[G, S],
+) (network.Runner[*Output[G, S]], error)
+```
+
+Constructs a network runner for the party recovering their share.
+
+**Parameters:**
+- `ctx` - Session context
+- `as` - Threshold access structure
+- `group` - Prime group for verification
+
+**Returns:**
+- Runner that executes the mislayer protocol
+- Returns `Output` containing the recovered share
+
+**Location**: pkg/mpc/recovery/runner.go:44
+
+---
+
+## Protocol Details
+
+### Message Types
+
+**Round1Broadcast**
+- Contains: Blind verification vector that evaluates to zero at mislayer's index
+- Recipients: All recoverers
+
+**Round1P2P**
+- Contains: Blinded share
+- Recipients: Each recoverer (pairwise)
+
+**Round2P2P**
+- Contains: Aggregated blinded share + original verification vector
+- Recipient: Mislayer only
+
+### Network Flow
+
+```
+Recoverers (Round 1):
+  - Generate random Feldman sharing
+  - Shift so mislayer's share is zero
+  - Broadcast shifted verification vector
+  - Send blind shares to other recoverers
+
+Recoverers (Round 2):
+  - Verify received blind shares
+  - Add blind shares to original share
+  - Send aggregated blinded share to mislayer
+
+Mislayer (Round 3):
+  - Receive all blinded shares
+  - Interpolate to compute original share
+  - Verify against verification vector
+```
+
+### Security Properties
+
+**Privacy**:
+- Recoverers' original shares remain hidden due to blinding
+- Mislayer learns only their own recovered share
+- Requires at least threshold honest recoverers
+
+**Correctness**:
+- Recovered share satisfies: `Verify(recovered_share, verification_vector) = true`
+- Reconstructs original secret: `Reconstruct(..., recovered_share, ...) = secret`
+
+**Robustness**:
+- Identifiable aborts: Malicious recoverers are detected and identified
+- Verification vectors enable checking each contribution
+- Protocol aborts if any verification fails
+
+---
+
+## Usage Examples
+
+### Basic Recovery
+
+```go
+package main
+
+import (
+    "crypto/rand"
+    "fmt"
+    
+    "github.com/bronlabs/bron-crypto/pkg/mpc/recovery"
+    "github.com/bronlabs/bron-crypto/pkg/mpc/session"
+)
+
+// Recoverer party helping to recover mislayer's share
+func runRecoverer(
+    ctx *session.Context,
+    mislayerID sharing.ID,
+    myShard *tsig.BaseShard[G, S],
+    router *network.Router,
+) error {
+    runner, err := recovery.NewRecovererRunner(
+        ctx,
+        mislayerID,
+        myShard,
+        rand.Reader,
+    )
+    if err != nil {
+        return fmt.Errorf("failed to create recoverer: %w", err)
+    }
+    
+    _, err = runner.Run(router)
+    if err != nil {
+        return fmt.Errorf("recovery protocol failed: %w", err)
+    }
+    
+    fmt.Println("Successfully helped recover share")
+    return nil
+}
+
+// Mislayer party recovering their lost share
+func runMislayer(
+    ctx *session.Context,
+    accessStructure *threshold.Threshold,
+    group algebra.PrimeGroup[G, S],
+    router *network.Router,
+) (*tsig.BaseShard[G, S], error) {
+    runner, err := recovery.NewMislayerRunner(
+        ctx,
+        accessStructure,
+        group,
+    )
+    if err != nil {
+        return nil, fmt.Errorf("failed to create mislayer: %w", err)
+    }
+    
+    output, err := runner.Run(router)
+    if err != nil {
+        return nil, fmt.Errorf("recovery failed: %w", err)
+    }
+    
+    // Construct recovered shard
+    recoveredShard := &tsig.BaseShard[G, S]{
+        share:              output.Share(),
+        verificationVector: output.Verification(),
+        accessStructure:    accessStructure,
+    }
+    
+    fmt.Println("Successfully recovered share")
+    return recoveredShard, nil
+}
+```
+
+### Complete Recovery Flow
+
+```go
+func coordinateRecovery(
+    allParties []sharing.ID,
+    mislayerID sharing.ID,
+    shards map[sharing.ID]*tsig.BaseShard[G, S],
+    accessStructure *threshold.Threshold,
+    group algebra.PrimeGroup[G, S],
+) error {
+    // 1. Establish session context
+    quorum := hashset.NewComparable(allParties...).Freeze()
+    
+    var wg sync.WaitGroup
+    errChan := make(chan error, len(allParties))
+    
+    for _, partyID := range allParties {
+        wg.Add(1)
+        go func(id sharing.ID) {
+            defer wg.Done()
+            
+            // Create session for this party
+            sessionRunner, err := session.NewSessionRunner(
+                id,
+                quorum,
+                rand.Reader,
+            )
+            if err != nil {
+                errChan <- err
+                return
+            }
+            
+            ctx, err := sessionRunner.Run(routers[id])
+            if err != nil {
+                errChan <- err
+                return
+            }
+            
+            // Execute recovery role
+            if id == mislayerID {
+                // Recovering party
+                runner, err := recovery.NewMislayerRunner(
+                    ctx,
+                    accessStructure,
+                    group,
+                )
+                if err != nil {
+                    errChan <- err
+                    return
+                }
+                
+                output, err := runner.Run(routers[id])
+                if err != nil {
+                    errChan <- err
+                    return
+                }
+                
+                // Store recovered shard
+                shards[id] = &tsig.BaseShard[G, S]{
+                    share:              output.Share(),
+                    verificationVector: output.Verification(),
+                    accessStructure:    accessStructure,
+                }
+            } else {
+                // Recoverer party
+                runner, err := recovery.NewRecovererRunner(
+                    ctx,
+                    mislayerID,
+                    shards[id],
+                    rand.Reader,
+                )
+                if err != nil {
+                    errChan <- err
+                    return
+                }
+                
+                _, err = runner.Run(routers[id])
+                if err != nil {
+                    errChan <- err
+                    return
+                }
+            }
+        }(partyID)
+    }
+    
+    wg.Wait()
+    close(errChan)
+    
+    for err := range errChan {
+        if err != nil {
+            return fmt.Errorf("recovery failed: %w", err)
+        }
+    }
+    
+    return nil
+}
+```
+
+---
+
+## Best Practices
+
+### When to Recover
+
+- Immediately after detecting share loss
+- Before the number of active shares falls below the threshold
+- After hardware failures or data corruption
+
+### Security Considerations
+
+**Session Freshness**:
+```go
+// Always use a fresh session for recovery
+sessionRunner, err := session.NewSessionRunner(id, quorum, rand.Reader)
+if err != nil {
+    return err
+}
+ctx, err := sessionRunner.Run(router)
+```
+
+**Verification**:
+```go
+// Always verify the recovered share
+output, err := runner.Run(router)
+if err != nil {
+    return err
+}
+
+scheme, _ := feldman.NewScheme(group.Generator(), accessStructure)
+if err := scheme.Verify(output.Share(), output.Verification()); err != nil {
+    return fmt.Errorf("recovered share verification failed: %w", err)
+}
+```
+
+### Error Handling
+
+```go
+output, err := mislayerRunner.Run(router)
+if err != nil {
+    // Check for identifiable abort
+    if abortErr, ok := err.(*base.AbortError); ok {
+        if partyID, ok := abortErr.GetTag(base.IdentifiableAbortPartyIDTag); ok {
+            log.Printf("Party %v caused abort", partyID)
+            // Potentially exclude malicious party and retry
+        }
+    }
+    return fmt.Errorf("recovery failed: %w", err)
+}
+```
+
+### Fault Tolerance
+
+- Recovery requires at least threshold honest recoverers
+- If recovery fails, identify and exclude malicious parties
+- Can retry with a different subset of recoverers
+
+---
+
+## See Also
+
+- [Session Management](/api/mpc/session) - Session context required for recovery
+- [Secret Sharing](/api/mpc/sharing) - Feldman shares being recovered
+- [Share Refresh](/api/mpc/refresh) - Proactive share refresh protocol

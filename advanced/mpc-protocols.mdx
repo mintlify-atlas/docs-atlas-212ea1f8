@@ -1,0 +1,427 @@
+---
+title: 'MPC Protocols'
+description: 'Multi-party computation protocols in Bron Crypto'
+---
+
+## Overview
+
+Bron Crypto provides a comprehensive framework for building secure multi-party computation (MPC) protocols. The library implements production-ready threshold signature schemes and provides reusable building blocks for session management, share refresh, and recovery.
+
+## MPC Architecture
+
+The MPC framework is organized into several key components:
+
+- **Session Management**: Establishes secure sessions with pairwise seeds and transcript state
+- **Threshold Signatures**: ECDSA and Schnorr signature protocols (Lindell17, DKLS23, Lindell22)
+- **Share Refresh**: Proactive security through share randomization
+- **Recovery Protocols**: Reconstruct missing party shares
+- **Network Layer**: Transport-agnostic routing and correlation-aware messaging
+
+## Session Management
+
+The `pkg/mpc/session` package implements session seed setup, which is foundational for all threshold protocols.
+
+### Session Context
+
+The `Context` type stores all session state:
+
+```go
+type Context struct {
+    sid          network.SID          // Session identifier
+    holderID     sharing.ID           // Local participant ID
+    sortedQuorum []sharing.ID         // All parties in sorted order
+    tape         transcripts.Transcript // Session transcript
+    seeds        map[sharing.ID]*sha3.SHAKE // Pairwise seeds
+}
+```
+
+### Creating a Session Context
+
+Participants create a session context from a common seed and pairwise seeds:
+
+```go
+import (
+    "github.com/bronlabs/bron-crypto/pkg/mpc/session"
+    "github.com/bronlabs/bron-crypto/pkg/network"
+)
+
+// Each party has:
+// - id: their participant ID
+// - quorum: set of all participant IDs
+// - commonSeed: shared by all parties
+// - pairwiseSeeds: map from other party IDs to shared seeds
+
+ctx, err := session.NewContext(id, quorum, commonSeed, pairwiseSeeds)
+if err != nil {
+    return err
+}
+
+// Access session information
+sessionID := ctx.SessionID()  // Derived from common seed
+holderID := ctx.HolderID()    // Local participant ID
+transcript := ctx.Transcript() // For Fiat-Shamir challenges
+```
+
+### Deriving Zero Shares
+
+Session contexts can derive additive shares that sum to the group identity:
+
+```go
+import (
+    "github.com/bronlabs/bron-crypto/pkg/base/algebra"
+    "github.com/bronlabs/bron-crypto/pkg/mpc/session"
+)
+
+func deriveZeroShare[GE algebra.GroupElement[GE]](
+    ctx *session.Context,
+    g algebra.FiniteGroup[GE],
+) (*additive.Share[GE], error) {
+    return session.SampleZeroShare(ctx, g)
+}
+```
+
+This is essential for protocols that need to mask values or perform secure computations without revealing individual contributions.
+
+### SubContexts for Subsets
+
+You can derive a new context for a subset of the quorum:
+
+```go
+// Create a subcontext for a smaller quorum
+subQuorum := hashset.NewComparable(id1, id2, id3).Freeze()
+subCtx, err := ctx.SubContext(subQuorum)
+if err != nil {
+    return err
+}
+
+// SubContext maintains the same session ID but updates:
+// - sortedQuorum (filtered to subset)
+// - seeds (re-keyed for subset)
+// - transcript (domain-separated)
+```
+
+### Iterating Over Parties
+
+Context provides convenient iteration over parties:
+
+```go
+// Iterate all parties in sorted order
+for id := range ctx.AllPartiesOrdered() {
+    fmt.Printf("Party %d\n", id)
+}
+
+// Iterate other parties (excluding self)
+for id := range ctx.OtherPartiesOrdered() {
+    // Communicate with party id
+    sendMessage(id, msg)
+}
+```
+
+## Share Refresh Protocols
+
+The `pkg/mpc/refresh` package provides proactive share refresh following the "Proactive Secret Sharing" approach. Parties derive a zero-sum sharing and add it to their existing shares, obtaining fresh shares of the same secret without changing the secret itself.
+
+### Why Refresh?
+
+Proactive refresh protects against an adversary that corrupts parties over time:
+
+- Old shares become useless after refresh
+- Prevents accumulation of leaked information
+- Maintains the same threshold and secret
+
+### Using the Refresh Protocol
+
+```go
+import (
+    "github.com/bronlabs/bron-crypto/pkg/mpc/refresh"
+    "github.com/bronlabs/bron-crypto/pkg/network"
+)
+
+// Assume we have:
+// - currentShare: a Feldman VSS share
+// - ctx: session context
+// - router: network router
+
+// Create a refresh participant
+participant, err := refresh.NewParticipant(
+    ctx,
+    currentShare,
+    feldmanScheme,
+)
+if err != nil {
+    return err
+}
+
+// Run the protocol using the network runner
+runner := refresh.NewRunner(participant)
+refreshedOutput, err := runner.Run(router)
+if err != nil {
+    return err
+}
+
+// Extract the refreshed share
+newShare := refreshedOutput.Share()
+// newShare is a fresh share of the same secret
+```
+
+### Refresh Protocol Rounds
+
+The refresh protocol consists of multiple rounds:
+
+1. **Round 1**: Each party commits to a zero-sum sharing
+2. **Round 2**: Parties exchange shares of the zero-sum polynomial
+3. **Round 3**: Parties verify shares and combine them with their current share
+
+See `pkg/mpc/refresh/rounds.go` for implementation details.
+
+## Recovery Protocols
+
+The `pkg/mpc/recovery` package provides a protocol for reconstructing a missing party's share. This is essential for fault tolerance and disaster recovery.
+
+### Recovery Protocol
+
+Parties collaboratively:
+
+1. Create a fresh random sharing
+2. Blind it to hide the reconstruction from observers
+3. Offset it to the missing party's index
+4. Interpolate the blinded shares to restore the lost share
+
+### Using the Recovery Protocol
+
+```go
+import (
+    "github.com/bronlabs/bron-crypto/pkg/mpc/recovery"
+)
+
+// Assume:
+// - ctx: session context
+// - currentShare: our current Feldman share
+// - missingID: the ID of the party that needs recovery
+// - recovererID: the ID of the party receiving the recovered share
+
+participant, err := recovery.NewParticipant(
+    ctx,
+    currentShare,
+    feldmanScheme,
+    missingID,
+    recovererID,
+)
+if err != nil {
+    return err
+}
+
+runner := recovery.NewRunner(participant)
+recoveryOutput, err := runner.Run(router)
+if err != nil {
+    return err
+}
+
+// If we are the recoverer, extract the recovered share
+if ctx.HolderID() == recovererID {
+    recoveredShare := recoveryOutput.RecoveredShare()
+    // Use this share to resume participation
+}
+```
+
+## Network Layer
+
+The `pkg/network` package provides transport-agnostic utilities for coordinating multi-party protocols.
+
+### Router
+
+The `Router` type handles correlation-aware message routing:
+
+```go
+type Router struct {
+    // Internal state
+}
+
+// Router methods:
+func (r *Router) SendTo(correlationID string, messages map[sharing.ID][]byte) error
+func (r *Router) ReceiveFrom(correlationID string, froms ...sharing.ID) (map[sharing.ID][]byte, error)
+func (r *Router) PartyID() sharing.ID
+func (r *Router) Quorum() []sharing.ID
+```
+
+### Correlation IDs
+
+Correlation IDs prevent message confusion in concurrent protocol executions:
+
+```go
+// Different protocol phases use different correlation IDs
+const (
+    round1Correlation = "dkg-round-1"
+    round2Correlation = "dkg-round-2"
+)
+
+// Send messages in round 1
+err := router.SendTo(round1Correlation, round1Messages)
+
+// Receive messages in round 1 (won't accidentally get round 2 messages)
+received, err := router.ReceiveFrom(round1Correlation, party1, party2, party3)
+```
+
+### Implementing a Delivery Layer
+
+The router wraps a `Delivery` interface, which you implement for your transport:
+
+```go
+type Delivery interface {
+    PartyID() sharing.ID
+    Quorum() []sharing.ID
+    Send(to sharing.ID, message []byte) error
+    Receive() (from sharing.ID, message []byte, err error)
+}
+
+// Example: HTTP-based delivery
+type HTTPDelivery struct {
+    partyID sharing.ID
+    quorum  []sharing.ID
+    client  *http.Client
+    // ...
+}
+
+func (d *HTTPDelivery) Send(to sharing.ID, message []byte) error {
+    url := fmt.Sprintf("https://party-%d.example.com/message", to)
+    resp, err := d.client.Post(url, "application/octet-stream", bytes.NewReader(message))
+    // Handle response...
+    return err
+}
+
+func (d *HTTPDelivery) Receive() (sharing.ID, []byte, error) {
+    // Poll for incoming messages
+    // Return (senderID, messageBytes, nil)
+}
+```
+
+### Runner Interface
+
+Protocols implement the `Runner` interface:
+
+```go
+type Runner[O any] interface {
+    Run(rt *Router) (O, error)
+}
+```
+
+This standardizes protocol execution across the library.
+
+## Threshold Signature Schemes
+
+Bron Crypto implements several threshold signature protocols:
+
+### Threshold ECDSA
+
+**Lindell17** (`pkg/mpc/tsig/tecdsa/lindell17`):
+- 2-party ECDSA from "Fast Secure Two-Party ECDSA Signing" (Lindell 2017)
+- Supports both DKG and trusted dealer key generation
+- Production-ready implementation with comprehensive tests
+
+**DKLS23** (`pkg/mpc/tsig/tecdsa/dkls23`):
+- Multi-party threshold ECDSA from "MOTION: Secure Threshold ECDSA" (DKLS 2023)
+- Multiple signing variants: standard, BBOT-optimized, SoftSpoken-optimized
+- Scales to larger quorums (n > 2)
+
+### Threshold Schnorr
+
+**Lindell22** (`pkg/mpc/tsig/tschnorr/lindell22`):
+- Threshold Schnorr signatures
+- Clean separation of keygen and signing phases
+- Compatible with Bitcoin Taproot and other Schnorr-based systems
+
+## Zero-Knowledge Proofs in MPC
+
+Many MPC protocols use zero-knowledge proofs for malicious security. Common patterns:
+
+### Range Proofs for Paillier
+
+```go
+import "github.com/bronlabs/bron-crypto/pkg/proofs/paillier/range"
+
+// Prove that a Paillier ciphertext encrypts a value in a specific range
+proof, err := range.Prove(statement, witness, prng)
+```
+
+### Discrete Log Proofs
+
+```go
+import "github.com/bronlabs/bron-crypto/pkg/proofs/dlog/schnorr"
+
+// Prove knowledge of discrete log
+protocol, err := schnorr.NewProtocol(generator, prng)
+prover, err := sigma.NewProver(sessionID, transcript, protocol, statement, witness)
+```
+
+See the [Zero-Knowledge Proofs](/advanced/zero-knowledge-proofs) page for more details.
+
+## Best Practices
+
+### Session Setup
+
+1. **Always use a cryptographically secure session setup protocol** to derive common and pairwise seeds
+2. **Verify quorum membership** before creating a context
+3. **Clone transcripts** when branching protocol execution
+
+### Error Handling
+
+```go
+// Check for malicious behavior
+if err := protocol.Run(router); err != nil {
+    if errors.Is(err, ErrMaliciousBehavior) {
+        // Log the malicious party and abort
+        log.Error("Detected malicious behavior", "error", err)
+        return err
+    }
+    return err
+}
+```
+
+### Protocol Composition
+
+1. **Use correlation IDs** to isolate concurrent protocol executions
+2. **Buffer messages** using the router's built-in buffering
+3. **Validate inputs** before starting expensive cryptographic operations
+
+## Performance Considerations
+
+### Parallelization
+
+Many operations can be parallelized:
+
+- Share verification (Feldman/Pedersen VSS)
+- Zero-knowledge proof generation
+- Broadcast message validation
+
+### Network Optimization
+
+1. **Batch messages** when possible to reduce round trips
+2. **Use efficient serialization** (CBOR is used throughout)
+3. **Consider network topology** when designing custom delivery layers
+
+## Security Considerations
+
+### Threat Model
+
+- **Honest majority**: Most protocols assume t < n/2 corruptions
+- **Malicious adversaries**: All protocols provide security against active adversaries
+- **Network assumptions**: Protocols assume authenticated channels (implement in your Delivery layer)
+
+### Randomness
+
+Always use cryptographically secure randomness:
+
+```go
+import "crypto/rand"
+
+// Good
+shares, err := scheme.Deal(secret, rand.Reader)
+
+// Bad - never use math/rand for cryptographic operations
+```
+
+## Related Documentation
+
+- [Secret Sharing](/advanced/secret-sharing) - Underlying share schemes
+- [Zero-Knowledge Proofs](/advanced/zero-knowledge-proofs) - Proof systems used in MPC
+- [Oblivious Transfer](/advanced/oblivious-transfer) - OT protocols for MPC

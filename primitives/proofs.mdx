@@ -1,0 +1,393 @@
+---
+title: Zero-Knowledge Proofs
+description: Sigma protocols, compilers, and proof composition
+---
+
+Bron Crypto provides a comprehensive framework for zero-knowledge proofs of knowledge based on sigma protocols, with support for compilation to non-interactive proofs and composition using AND/OR logic.
+
+## Overview
+
+A sigma protocol is a 3-move interactive proof between a prover (who knows a secret witness) and a verifier:
+
+1. **Commitment**: Prover sends a commitment
+2. **Challenge**: Verifier sends a random challenge
+3. **Response**: Prover sends a response
+
+The verifier accepts or rejects based on the transcript (commitment, challenge, response).
+
+## Sigma Protocol Interface
+
+All sigma protocols implement this core interface:
+
+```go pkg/proofs/sigma/sigma.go
+type Protocol[X Statement, W Witness, A Commitment, S State, Z Response] interface {
+    Name() Name
+    ComputeProverCommitment(statement X, witness W) (A, S, error)
+    ComputeProverResponse(statement X, witness W, commitment A, state S, challenge ChallengeBytes) (Z, error)
+    Verify(statement X, commitment A, challenge ChallengeBytes, response Z) error
+
+    // RunSimulator produces a transcript that's statistically identical to (or indistinguishable from)
+    // the output of the real Prover.
+    RunSimulator(statement X, challenge ChallengeBytes) (A, Z, error)
+
+    // SpecialSoundness returns n for which protocol has n-special soundness.
+    SpecialSoundness() uint
+
+    // SoundnessError returns the statistical soundness error of the protocol.
+    SoundnessError() uint
+    GetChallengeBytesLength() int
+
+    ValidateStatement(statement X, witness W) error
+}
+```
+
+### Type Parameters
+
+- `X Statement`: The public statement being proven
+- `W Witness`: The secret witness known only to the prover
+- `A Commitment`: The prover's first message
+- `S State`: Internal prover state between rounds
+- `Z Response`: The prover's response to the challenge
+
+## Non-Interactive Compilation
+
+Sigma protocols can be compiled to non-interactive zero-knowledge proofs of knowledge (NIZKPoK) using three different compilers.
+
+### Compiler Types
+
+Bron Crypto supports three compiler implementations:
+
+#### 1. Fiat-Shamir
+
+The classic Fiat-Shamir transformation uses a hash function to generate the challenge:
+
+```go
+import (
+    "github.com/bronlabs/bron-crypto/pkg/proofs/sigma/compiler"
+    "github.com/bronlabs/bron-crypto/pkg/proofs/sigma/compiler/fiatshamir"
+)
+
+// Compile using Fiat-Shamir
+niProtocol, err := compiler.Compile(
+    fiatshamir.Name,
+    sigmaProtocol,
+    nil, // No PRNG needed for Fiat-Shamir
+)
+if err != nil {
+    return err
+}
+```
+
+**Properties:**
+- Simple and efficient
+- Challenge derived as `e = H(statement || commitment)`
+- Random oracle model security
+- Not UC-secure
+
+#### 2. Fischlin
+
+Fischlin's compiler provides UC-security through repeated attempts:
+
+```go
+import "github.com/bronlabs/bron-crypto/pkg/proofs/sigma/compiler/fischlin"
+
+// Compile using Fischlin
+niProtocol, err := compiler.Compile(
+    fischlin.Name,
+    sigmaProtocol,
+    rand.Reader,
+)
+if err != nil {
+    return err
+}
+```
+
+**Properties:**
+- UC-secure (Universally Composable)
+- Uses hash-based filtering: finds challenge where `H(statement || commitment || response) < threshold`
+- More computation than Fiat-Shamir (repeated attempts)
+- Deterministic proofs (same witness always produces same proof)
+
+#### 3. Randomised Fischlin
+
+A variant of Fischlin with randomization for OR-composition:
+
+```go
+import "github.com/bronlabs/bron-crypto/pkg/proofs/sigma/compiler/randfischlin"
+
+// Compile using Randomised Fischlin
+niProtocol, err := compiler.Compile(
+    randfischlin.Name,
+    sigmaProtocol,
+    rand.Reader,
+)
+if err != nil {
+    return err
+}
+```
+
+**Properties:**
+- UC-secure
+- Randomized proofs (different proof each time)
+- Required for OR-composition with UC security
+- Similar performance to standard Fischlin
+
+### Using Non-Interactive Proofs
+
+```go
+// Create a prover
+prover, err := niProtocol.Prover(statement)
+if err != nil {
+    return err
+}
+
+// Generate a proof
+proof, err := prover.Prove(witness)
+if err != nil {
+    return err
+}
+
+// Create a verifier
+verifier, err := niProtocol.Verifier(statement)
+if err != nil {
+    return err
+}
+
+// Verify the proof
+err = verifier.Verify(proof)
+if err != nil {
+    // Proof verification failed
+    return err
+}
+```
+
+## Proof Composition
+
+Sigma protocols can be composed using AND and OR logic to prove complex statements.
+
+### AND Composition
+
+Prove knowledge of witnesses for **all** statements simultaneously:
+
+```go pkg/proofs/sigma/compose/sigand/and.go
+import "github.com/bronlabs/bron-crypto/pkg/proofs/sigma/compose/sigand"
+
+// Create AND composition of n instances
+andProtocol, err := sigand.Compose(sigmaProtocol, n)
+if err != nil {
+    return err
+}
+
+// Prepare statements and witnesses
+statements := sigand.ComposeStatements(statement1, statement2, statement3)
+witnesses := sigand.ComposeWitnesses(witness1, witness2, witness3)
+
+// Use like a normal sigma protocol
+commitment, state, err := andProtocol.ComputeProverCommitment(statements, witnesses)
+```
+
+**Properties:**
+- All sub-protocols must succeed
+- Same challenge used for all branches
+- Parallel execution of all proofs
+- Soundness: `max(soundness_i)` across all branches
+
+**Use cases:**
+- Proving multiple properties simultaneously
+- Range proofs with multiple constraints
+- Compound statements in multi-party protocols
+
+### OR Composition
+
+Prove knowledge of a witness for **at least one** statement without revealing which:
+
+```go pkg/proofs/sigma/compose/sigor/or.go
+import (
+    "crypto/rand"
+    "github.com/bronlabs/bron-crypto/pkg/proofs/sigma/compose/sigor"
+)
+
+// Create OR composition of n instances
+orProtocol, err := sigor.Compose(
+    sigmaProtocol,
+    n,
+    rand.Reader, // Required for challenge generation
+)
+if err != nil {
+    return err
+}
+
+// Prepare statements (you know the witness for ONE of them)
+statements := sigor.ComposeStatements(statement1, statement2, statement3)
+witness := sigor.NewWitness(knownWitness) // Witness for statement2, for example
+
+// Generate proof
+commitment, state, err := orProtocol.ComputeProverCommitment(statements, witness)
+```
+
+**Properties:**
+- Only one witness needed (for any statement)
+- Uses XOR technique: challenges satisfy `e_1 ⊕ e_2 ⊕ ... ⊕ e_n = verifier_challenge`
+- False branches simulated, true branch computed honestly
+- Zero-knowledge: doesn't reveal which statement you know
+
+**Use cases:**
+- Ring signatures (prove you're one of N signers)
+- Anonymous credentials
+- Delegatable anonymous credentials
+- Privacy-preserving protocols
+
+### Composition Example
+
+Combining AND and OR for complex statements:
+
+```go
+// Prove: (Know w1 for x1) AND ((Know w2 for x2) OR (Know w3 for x3))
+
+// First, create OR composition for the inner statement
+orProtocol, _ := sigor.Compose(baseProtocol, 2, rand.Reader)
+
+// Then, create AND composition with the outer statement
+andProtocol, _ := sigand.Compose(outerProtocol, 2)
+
+// Compile to non-interactive
+// Note: Use Randomised Fischlin for OR composition with UC security
+niProtocol, _ := compiler.Compile(
+    randfischlin.Name,
+    andProtocol,
+    rand.Reader,
+)
+```
+
+## Example Sigma Protocols
+
+Bron Crypto includes several built-in sigma protocols:
+
+### Schnorr Protocol (Discrete Log)
+
+Prove knowledge of `x` such that `X = x·G`:
+
+```go
+import "github.com/bronlabs/bron-crypto/pkg/proofs/dlog/schnorr"
+
+// Create Schnorr protocol for a curve
+protocol := schnorr.NewProtocol(curve)
+
+// Statement: public key X
+statement := publicKey
+
+// Witness: secret key x
+witness := secretKey
+
+// Generate proof
+commitment, state, _ := protocol.ComputeProverCommitment(statement, witness)
+challenge := computeChallenge() // From Fiat-Shamir or verifier
+response, _ := protocol.ComputeProverResponse(statement, witness, commitment, state, challenge)
+
+// Verify
+err := protocol.Verify(statement, commitment, challenge, response)
+```
+
+### Paillier N-th Root
+
+Prove that a Paillier public key is well-formed:
+
+```go
+import "github.com/bronlabs/bron-crypto/pkg/proofs/paillier/nthroot"
+
+// Prove knowledge of prime factorization of N
+statement := &nthroot.Statement{
+    N: publicKey.N,
+}
+
+witness := &nthroot.Witness{
+    P: privateKey.P,
+    Q: privateKey.Q,
+}
+
+protocol := nthroot.NewProtocol()
+commitment, state, _ := protocol.ComputeProverCommitment(statement, witness)
+```
+
+### Okamoto Protocol
+
+Prove knowledge of discrete log with respect to two bases:
+
+```go
+import "github.com/bronlabs/bron-crypto/pkg/proofs/okamoto"
+
+// Prove knowledge of (x, y) such that C = x·G + y·H
+statement := &okamoto.Statement{
+    G: generator1,
+    H: generator2,
+    C: commitment,
+}
+
+witness := &okamoto.Witness{
+    X: scalar1,
+    Y: scalar2,
+}
+
+protocol := okamoto.NewProtocol(group)
+commitment, state, _ := protocol.ComputeProverCommitment(statement, witness)
+```
+
+## Security Properties
+
+### Completeness
+If the prover knows a valid witness, the verifier always accepts.
+
+### Soundness
+A malicious prover without a valid witness can convince the verifier with probability at most `2^(-soundness_error)`.
+
+### Zero-Knowledge
+The proof reveals nothing beyond the truth of the statement. The simulator can produce identical transcripts without knowing the witness.
+
+### Special Soundness
+Given `n` accepting transcripts with different challenges for the same commitment, one can extract the witness efficiently.
+
+## Compiler Comparison
+
+| Property | Fiat-Shamir | Fischlin | Randomised Fischlin |
+|----------|-------------|----------|--------------------|
+| Security Model | Random Oracle | UC-secure | UC-secure |
+| Proof Size | Small | Larger | Larger |
+| Prover Cost | Low | Medium-High | Medium-High |
+| Verifier Cost | Low | Low | Low |
+| Deterministic | Yes | Yes | No |
+| OR Compatible | Limited | No | Yes |
+
+## Best Practices
+
+1. **Compiler Selection**:
+   - Use **Fiat-Shamir** for simple applications where UC security isn't required
+   - Use **Fischlin** for UC-secure protocols without OR composition
+   - Use **Randomised Fischlin** for OR composition with UC security
+
+2. **Soundness Parameters**:
+   - Interactive proofs: 128-bit statistical security minimum
+   - Non-interactive proofs: 128-bit computational security minimum
+   - Check `SoundnessError()` to verify adequate security
+
+3. **Challenge Space**:
+   - Ensure challenge space is large enough for the security parameter
+   - Verify with `GetChallengeBytesLength()`
+
+4. **Statement Validation**:
+   - Always call `ValidateStatement()` before accepting a proof
+   - Ensures the statement is in the valid language
+
+5. **Composition**:
+   - Use AND composition for proving multiple properties
+   - Use OR composition for privacy-preserving proofs
+   - Be aware of soundness error amplification in composition
+
+6. **Domain Separation**:
+   - Use distinct protocol names and domain separation tags
+   - Prevents cross-protocol attacks
+
+## Related
+
+- [Commitment Schemes](/primitives/commitments) - Often used as the basis for sigma protocols
+- [Encryption Schemes](/primitives/encryption) - ZK proofs used to ensure correct encryption
+- [Signature Schemes](/primitives/signatures) - Can be constructed from sigma protocols

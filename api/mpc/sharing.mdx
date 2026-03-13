@@ -1,0 +1,461 @@
+---
+title: "Secret Sharing"
+description: "API reference for secret sharing schemes including Shamir, Feldman, and Pedersen"
+---
+
+## Overview
+
+The `sharing` package defines interfaces and types for secret sharing schemes. Secret sharing allows a dealer to distribute a secret among n shareholders such that only authorized subsets can reconstruct it.
+
+**Package**: `github.com/bronlabs/bron-crypto/pkg/mpc/sharing`
+
+## Core Interfaces
+
+### SSS
+
+Base interface for all secret sharing schemes.
+
+```go
+type SSS[S Share[S], W Secret[W], DO DealerOutput[S], AC accessstructures.Monotone] interface {
+    Name() Name
+    Deal(secret W, prng io.Reader) (DO, error)
+    DealRandom(prng io.Reader) (DO, W, error)
+    Reconstruct(shares ...S) (secret W, err error)
+    AccessStructure() AC
+}
+```
+
+**Methods:**
+- `Name()` - Returns the canonical name of the scheme
+- `Deal()` - Splits a secret into shares according to the access structure
+- `DealRandom()` - Generates shares for a randomly sampled secret
+- `Reconstruct()` - Recovers the secret from authorized shares using Lagrange interpolation
+- `AccessStructure()` - Returns the access structure defining authorized sets
+
+### VSSS
+
+Verifiable Secret Sharing Scheme extends SSS with share verification.
+
+```go
+type VSSS[S Share[S], W Secret[W], V VerificationMaterial, 
+    DO VerifiableDealerOutput[S, V], AC accessstructures.Monotone] interface {
+    SSS[S, W, DO, AC]
+    Reconstruct(shares ...S) (secret W, err error)
+    ReconstructAndVerify(reference V, shares ...S) (secret W, err error)
+    Verify(share S, reference V) (err error)
+}
+```
+
+**Additional Methods:**
+- `ReconstructAndVerify()` - Recovers secret after verifying all shares against public verification material
+- `Verify()` - Checks that a share is consistent with verification material
+
+### LSSS
+
+Linear Secret Sharing Scheme where shares form a vector space.
+
+```go
+type LSSS[
+    S LinearShare[S, SV], SV any,
+    W interface {
+        Secret[W]
+        base.Transparent[WV]
+    }, WV algebra.GroupElement[WV], DO DealerOutput[S], AC accessstructures.Linear, DF any,
+] interface {
+    SSS[S, W, DO, AC]
+    DealAndRevealDealerFunc(secret W, prng io.Reader) (DO, DF, error)
+    DealRandomAndRevealDealerFunc(prng io.Reader) (DO, W, DF, error)
+    ConvertShareToAdditive(S, *unanimity.Unanimity) (*internal.AdditiveShare[WV], error)
+}
+```
+
+**Additional Methods:**
+- `DealAndRevealDealerFunc()` - Creates shares and returns the dealing polynomial
+- `DealRandomAndRevealDealerFunc()` - Generates random shares and returns the polynomial
+- `ConvertShareToAdditive()` - Converts threshold shares to additive shares using Lagrange coefficients
+
+## Core Types
+
+### Share
+
+```go
+type Share[S any] interface {
+    ID() ID
+    base.Hashable[S]
+}
+```
+
+Represents a single shareholder's portion of a shared secret.
+
+### ID
+
+```go
+type ID = internal.ID
+```
+
+Uniquely identifies a shareholder. IDs must be non-zero for polynomial-based schemes since they serve as evaluation points.
+
+### Secret
+
+```go
+type Secret[W any] base.Equatable[W]
+```
+
+A value that can be shared among shareholders.
+
+### VerificationMaterial
+
+```go
+type VerificationMaterial any
+```
+
+Public information that allows shareholders to verify their shares without interaction. For Feldman/Pedersen VSS, this is the verification vector of group element commitments.
+
+---
+
+## Shamir's Secret Sharing
+
+**Package**: `github.com/bronlabs/bron-crypto/pkg/mpc/sharing/scheme/shamir`
+
+Shamir's (t,n) threshold secret sharing scheme encodes a secret as the constant term of a random polynomial f(x) of degree t-1. Each share is a point (i, f(i)) on the polynomial. Any t shares can reconstruct the secret via Lagrange interpolation.
+
+### Scheme
+
+```go
+type Scheme[FE algebra.PrimeFieldElement[FE]] struct {
+    // contains filtered or unexported fields
+}
+```
+
+#### NewScheme
+
+```go
+func NewScheme[FE algebra.PrimeFieldElement[FE]](
+    f algebra.PrimeField[FE],
+    accessStructure *threshold.Threshold,
+) (*Scheme[FE], error)
+```
+
+Creates a new Shamir secret sharing scheme.
+
+**Parameters:**
+- `f` - The prime field over which sharing is performed
+- `accessStructure` - Threshold access structure defining quorum requirements
+
+**Example:**
+```go
+import (
+    "github.com/bronlabs/bron-crypto/pkg/base/algebra/prime_field/fp127"
+    "github.com/bronlabs/bron-crypto/pkg/mpc/sharing/scheme/shamir"
+    "github.com/bronlabs/bron-crypto/pkg/mpc/sharing/accessstructures/threshold"
+)
+
+field := fp127.NewField()
+ac, _ := threshold.NewThreshold(3, 5) // 3-of-5 threshold
+scheme, _ := shamir.NewScheme(field, ac)
+```
+
+#### Methods
+
+**Deal**
+```go
+func (d *Scheme[FE]) Deal(secret *Secret[FE], prng io.Reader) (*DealerOutput[FE], error)
+```
+
+Creates shares for the given secret.
+
+**Location**: pkg/mpc/sharing/scheme/shamir/scheme.go:122
+
+**DealRandom**
+```go
+func (d *Scheme[FE]) DealRandom(prng io.Reader) (*DealerOutput[FE], *Secret[FE], error)
+```
+
+Generates shares for a randomly sampled secret.
+
+**Location**: pkg/mpc/sharing/scheme/shamir/scheme.go:90
+
+**Reconstruct**
+```go
+func (d *Scheme[FE]) Reconstruct(shares ...*Share[FE]) (*Secret[FE], error)
+```
+
+Recovers the secret from a set of shares using Lagrange interpolation. At least threshold shares must be provided.
+
+**Location**: pkg/mpc/sharing/scheme/shamir/scheme.go:134
+
+**ConvertShareToAdditive**
+```go
+func (*Scheme[FE]) ConvertShareToAdditive(
+    s *Share[FE],
+    quorum *unanimity.Unanimity,
+) (*additive.Share[FE], error)
+```
+
+Converts a Shamir share to an additive share by multiplying by the appropriate Lagrange coefficient.
+
+**Location**: pkg/mpc/sharing/scheme/shamir/scheme.go:164
+
+### Share
+
+```go
+type Share[FE algebra.PrimeFieldElement[FE]] struct {
+    // contains filtered or unexported fields
+}
+```
+
+Represents a Shamir secret share with an evaluation point (ID) and polynomial value.
+
+#### NewShare
+
+```go
+func NewShare[FE algebra.PrimeFieldElement[FE]](
+    id sharing.ID,
+    value FE,
+    ac *threshold.Threshold,
+) (*Share[FE], error)
+```
+
+Creates a new Shamir share. If an access structure is provided, validates that the ID is a valid shareholder.
+
+**Location**: pkg/mpc/sharing/scheme/shamir/share.go:32
+
+#### Methods
+
+**ID**
+```go
+func (s *Share[_]) ID() sharing.ID
+```
+
+Returns the shareholder identifier.
+
+**Value**
+```go
+func (s *Share[FE]) Value() FE
+```
+
+Returns the share value (polynomial evaluation at ID).
+
+**Add**
+```go
+func (s *Share[FE]) Add(other *Share[FE]) *Share[FE]
+```
+
+Returns component-wise sum of two shares. Both shares must have the same ID.
+
+**ScalarMul**
+```go
+func (s *Share[FE]) ScalarMul(scalar algebra.Numeric) *Share[FE]
+```
+
+Returns a new share with the value multiplied by a scalar.
+
+**ToAdditive**
+```go
+func (s *Share[FE]) ToAdditive(
+    qualifiedSet *unanimity.Unanimity,
+) (*additive.Share[FE], error)
+```
+
+Converts this Shamir share to an additive share by multiplying by the appropriate Lagrange coefficient.
+
+**Location**: pkg/mpc/sharing/scheme/shamir/share.go:45
+
+### Utility Functions
+
+#### LagrangeCoefficients
+
+```go
+func LagrangeCoefficients[FE algebra.PrimeFieldElement[FE]](
+    field algebra.PrimeField[FE],
+    sharingIDs ...sharing.ID,
+) (ds.Map[sharing.ID, FE], error)
+```
+
+Computes Lagrange basis polynomial values at x=0 for the given shareholder IDs. These coefficients are used to convert Shamir shares to additive shares or perform reconstruction.
+
+For shareholder i in set S, the coefficient λ_i = ∏ over all j in S where j≠i of j/(j-i).
+
+**Location**: pkg/mpc/sharing/scheme/shamir/shamir.go:35
+
+---
+
+## Feldman's Verifiable Secret Sharing
+
+**Package**: `github.com/bronlabs/bron-crypto/pkg/mpc/sharing/vss/feldman`
+
+Feldman VSS extends Shamir's scheme with public verification. The dealer publishes commitments C_j = g^{a_j} for each coefficient a_j of the dealing polynomial. Shareholders can verify their share s_i by checking that g^{s_i} = ∏_j C_j^{i^j}.
+
+Provides computational hiding (secret is hidden under DLog assumption).
+
+### Scheme
+
+```go
+type Scheme[E algebra.PrimeGroupElement[E, FE], FE algebra.PrimeFieldElement[FE]] struct {
+    // contains filtered or unexported fields
+}
+```
+
+#### NewScheme
+
+```go
+func NewScheme[E algebra.PrimeGroupElement[E, FE], FE algebra.PrimeFieldElement[FE]](
+    basePoint E,
+    accessStructure *threshold.Threshold,
+) (*Scheme[E, FE], error)
+```
+
+Creates a new Feldman VSS scheme.
+
+**Parameters:**
+- `basePoint` - Generator g of the group used for verification commitments
+- `accessStructure` - Threshold access structure defining quorum requirements
+
+**Location**: pkg/mpc/sharing/vss/feldman/scheme.go:31
+
+#### Methods
+
+**Deal**
+```go
+func (d *Scheme[E, FE]) Deal(
+    secret *Secret[FE],
+    prng io.Reader,
+) (*DealerOutput[E, FE], error)
+```
+
+Creates shares with a verification vector.
+
+**Location**: pkg/mpc/sharing/vss/feldman/scheme.go:89
+
+**Verify**
+```go
+func (d *Scheme[E, FE]) Verify(
+    share *Share[FE],
+    reference VerificationVector[E, FE],
+) error
+```
+
+Checks that a share is consistent with the verification vector. Returns nil if g^{share} equals the evaluation of the verification vector at the share's ID.
+
+**Location**: pkg/mpc/sharing/vss/feldman/scheme.go:141
+
+**ReconstructAndVerify**
+```go
+func (d *Scheme[E, FE]) ReconstructAndVerify(
+    reference VerificationVector[E, FE],
+    shares ...*Share[FE],
+) (*Secret[FE], error)
+```
+
+Recovers the secret and verifies each share against the verification vector before reconstruction.
+
+**Location**: pkg/mpc/sharing/vss/feldman/scheme.go:126
+
+### Types
+
+**VerificationVector**
+```go
+type VerificationVector[E algebra.PrimeGroupElement[E, FE], FE algebra.PrimeFieldElement[FE]] = 
+    *polynomials.ModuleValuedPolynomial[E, FE]
+```
+
+Public commitment to the dealing polynomial, where each coefficient is lifted to the exponent: V_j = g^{a_j}.
+
+---
+
+## Pedersen's Verifiable Secret Sharing
+
+**Package**: `github.com/bronlabs/bron-crypto/pkg/mpc/sharing/vss/pedersen`
+
+Pedersen VSS extends Feldman VSS with information-theoretic hiding. The dealer uses two random polynomials: f(x) for the secret and r(x) for blinding. Each share consists of (f(i), r(i)). The verification vector contains Pedersen commitments C_j = g^{a_j}·h^{b_j}.
+
+Provides information-theoretic hiding, meaning the secret remains hidden even to an unbounded adversary (assuming the discrete log relation between g and h is unknown).
+
+### Scheme
+
+```go
+type Scheme[E algebra.PrimeGroupElement[E, S], S algebra.PrimeFieldElement[S]] struct {
+    // contains filtered or unexported fields
+}
+```
+
+#### NewScheme
+
+```go
+func NewScheme[E algebra.PrimeGroupElement[E, S], S algebra.PrimeFieldElement[S]](
+    key *pedcom.Key[E, S],
+    accessStructure *threshold.Threshold,
+) (*Scheme[E, S], error)
+```
+
+Creates a new Pedersen VSS scheme.
+
+**Parameters:**
+- `key` - Pedersen commitment key containing generators g and h
+- `accessStructure` - Threshold access structure defining quorum requirements
+
+**Location**: pkg/mpc/sharing/vss/pedersen/scheme.go:28
+
+#### Methods
+
+**Deal**
+```go
+func (s *Scheme[E, S]) Deal(
+    secret *Secret[S],
+    prng io.Reader,
+) (*DealerOutput[E, S], error)
+```
+
+Creates shares with a verification vector using two polynomials (secret and blinding).
+
+**Location**: pkg/mpc/sharing/vss/pedersen/scheme.go:140
+
+**DealRandom**
+```go
+func (s *Scheme[E, S]) DealRandom(
+    prng io.Reader,
+) (*DealerOutput[E, S], *Secret[S], error)
+```
+
+Generates shares for a randomly sampled secret.
+
+**Location**: pkg/mpc/sharing/vss/pedersen/scheme.go:167
+
+**Verify**
+```go
+func (s *Scheme[E, S]) Verify(
+    share *Share[S],
+    vector VerificationVector[E, S],
+) error
+```
+
+Checks that a share (s_i, t_i) is consistent with the verification vector. Returns nil if g^{s_i}·h^{t_i} equals the evaluation of the verification vector at the share's ID.
+
+**Location**: pkg/mpc/sharing/vss/pedersen/scheme.go:206
+
+**Reconstruct**
+```go
+func (s *Scheme[E, S]) Reconstruct(shares ...*Share[S]) (*Secret[S], error)
+```
+
+Recovers the secret from shares. Only the secret component f(i) is used; blinding factors are discarded.
+
+**Location**: pkg/mpc/sharing/vss/pedersen/scheme.go:180
+
+### Types
+
+**VerificationVector**
+```go
+type VerificationVector[E algebra.PrimeGroupElement[E, S], S algebra.PrimeFieldElement[S]] = 
+    *polynomials.ModuleValuedPolynomial[E, S]
+```
+
+Public commitment to the dealing polynomials with Pedersen commitments: V_j = g^{a_j}·h^{b_j}.
+
+---
+
+## See Also
+
+- [Session Management](/api/mpc/session) - Session context and state management
+- [Share Refresh](/api/mpc/refresh) - Proactive share refresh protocol
+- [Share Recovery](/api/mpc/recovery) - Protocol for recovering lost shares

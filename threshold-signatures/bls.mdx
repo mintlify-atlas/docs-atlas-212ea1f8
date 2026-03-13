@@ -1,0 +1,626 @@
+---
+title: Threshold BLS (Boldyreva02)
+description: Implementation of the Boldyreva threshold BLS signature scheme
+---
+
+## Overview
+
+The Boldyreva02 protocol implements threshold BLS (Boneh-Lynn-Shacham) signatures based on [Boldyreva's 2002 construction](https://link.springer.com/chapter/10.1007/3-540-36288-6_3). It provides a simple, non-interactive threshold signing protocol with signature aggregation properties.
+
+<Note>
+  Package path: `github.com/bronlabs/bron-crypto/pkg/mpc/tsig/tbls/boldyreva02`
+</Note>
+
+## Features
+
+<CardGroup cols={2}>
+  <Card title="Non-Interactive" icon="bolt">
+    Each party independently produces a partial signature without coordinating with others
+  </Card>
+  <Card title="Signature Aggregation" icon="layer-group">
+    Multiple signatures can be combined into a single compact signature
+  </Card>
+  <Card title="Pairing-Based" icon="link">
+    Uses pairing-friendly elliptic curves (BLS12-381, BN254)
+  </Card>
+  <Card title="Rogue Key Prevention" icon="shield-halved">
+    Three algorithms to prevent rogue key attacks: Basic, MessageAugmentation, POP
+  </Card>
+</CardGroup>
+
+## Why BLS?
+
+BLS signatures have unique properties that make them attractive for certain applications:
+
+- **Short signatures**: Signatures are a single group element (~48 bytes on BLS12-381)
+- **Aggregation**: Multiple signatures can be combined into one
+- **Non-interactive threshold**: No coordination rounds needed between signers
+- **Deterministic**: Same message always produces the same signature
+
+<Warning>
+  BLS signatures are **deterministic**. If you need randomized signatures, use [threshold ECDSA](/threshold-signatures/ecdsa) or [threshold Schnorr](/threshold-signatures/schnorr) instead.
+</Warning>
+
+## Protocol Structure
+
+### Key Generation
+
+Create threshold BLS shards from DKG output:
+
+```go
+import (
+    "github.com/bronlabs/bron-crypto/pkg/mpc/tsig/tbls/boldyreva02"
+    "github.com/bronlabs/bron-crypto/pkg/mpc/tsig/tbls/boldyreva02/keygen"
+    "github.com/bronlabs/bron-crypto/pkg/mpc/dkg/gennaro"
+)
+
+// Create short key shard (public keys in G1, signatures in G2)
+func CreateShortKeyShard(
+    dkgOutput *gennaro.DKGOutput[P1, S],
+) (*boldyreva02.Shard[P1, FE1, P2, FE2, E, S], error) {
+    shard, err := keygen.NewShortKeyShard[P1, FE1, P2, FE2, E, S](dkgOutput)
+    if err != nil {
+        return nil, err
+    }
+    return shard, nil
+}
+
+// Create long key shard (public keys in G2, signatures in G1)
+func CreateLongKeyShard(
+    dkgOutput *gennaro.DKGOutput[P2, S],
+) (*boldyreva02.Shard[P2, FE2, P1, FE1, E, S], error) {
+    shard, err := keygen.NewLongKeyShard[P2, FE2, P1, FE1, E, S](dkgOutput)
+    if err != nil {
+        return nil, err
+    }
+    return shard, nil
+}
+```
+
+<Note>
+  **Short Key vs Long Key**
+  
+  - **Short Key**: Public keys in G1 (smaller), signatures in G2 (larger)
+    - Use when public keys are shared/verified frequently
+    - Example: Consensus protocols with many validators
+  
+  - **Long Key**: Public keys in G2 (larger), signatures in G1 (smaller)
+    - Use when signatures are shared/verified frequently
+    - Example: Blockchain transactions
+</Note>
+
+### Core Types
+
+<ResponseField name="Shard[PK, PKFE, SG, SGFE, E, S]" type="struct">
+  A party's secret share in the threshold BLS signature scheme.
+  
+  **Type alias for:** `tbls.Shard`
+  
+  Contains:
+  - Secret share value
+  - Verification vector
+  - Access structure
+  - Public key
+  
+  **Location:** `pkg/mpc/tsig/tbls/boldyreva02/boldyreva02.go:46`
+</ResponseField>
+
+<ResponseField name="PublicMaterial[PK, PKFE, SG, SGFE, E, S]" type="struct">
+  Public cryptographic material for the threshold BLS scheme.
+  
+  **Type alias for:** `tbls.PublicMaterial`
+  
+  **Location:** `pkg/mpc/tsig/tbls/boldyreva02/boldyreva02.go:54`
+</ResponseField>
+
+<ResponseField name="PartialSignature[Sig, SigFE, PK, PKFE, E, S]" type="struct">
+  A partial BLS signature from one party.
+  
+  **Fields:**
+  - `SigmaI`: Partial signature on the message
+  - `SigmaPopI`: Proof-of-possession signature (only when using POP algorithm)
+  
+  **Location:** `pkg/mpc/tsig/tbls/boldyreva02/boldyreva02.go:14`
+</ResponseField>
+
+## Rogue Key Prevention
+
+BLS signatures are vulnerable to rogue key attacks where an adversary can choose their public key to cancel out other parties' keys. Boldyreva02 supports three prevention algorithms:
+
+<Tabs>
+  <Tab title="Basic">
+    **No rogue key protection**
+    
+    ```go
+    rogueKeyAlg := bls.Basic
+    ```
+    
+    <Warning>
+      Only use in **trusted settings** where all parties are honest or in controlled environments. Do not use for multi-party scenarios with potential adversaries.
+    </Warning>
+    
+    **Pros:**
+    - Simplest, fastest
+    - No additional proofs needed
+    
+    **Cons:**
+    - Vulnerable to rogue key attacks
+    - Not safe for adversarial settings
+  </Tab>
+  
+  <Tab title="MessageAugmentation">
+    **Prepends public key to message**
+    
+    ```go
+    rogueKeyAlg := bls.MessageAugmentation
+    ```
+    
+    The message is augmented: `sign(PK || message)`
+    
+    **Pros:**
+    - Simple implementation
+    - No additional signatures needed
+    - Prevents rogue key attacks
+    
+    **Cons:**
+    - Changes message being signed
+    - Not compatible with standard BLS signatures
+    - Each signer signs different augmented messages
+  </Tab>
+  
+  <Tab title="POP (Proof of Possession)">
+    **Requires proof of secret key knowledge**
+    
+    ```go
+    rogueKeyAlg := bls.POP
+    ```
+    
+    Each party proves they know their secret key: `sign_pop(PK)`
+    
+    **Pros:**
+    - Industry standard approach
+    - Compatible with standard BLS
+    - Most secure option
+    
+    **Cons:**
+    - Requires additional signature per party
+    - Slightly more complex
+    
+    <Note>
+      **Recommended** for most production use cases.
+    </Note>
+  </Tab>
+</Tabs>
+
+## Signing Protocol
+
+Threshold BLS signing is **non-interactive** - each party independently produces a partial signature:
+
+### Create Cosigner
+
+<Tabs>
+  <Tab title="Short Key">
+    ```go
+    import (
+        "github.com/bronlabs/bron-crypto/pkg/mpc/tsig/tbls/boldyreva02/signing"
+        "github.com/bronlabs/bron-crypto/pkg/mpc/session"
+        "github.com/bronlabs/bron-crypto/pkg/signatures/bls"
+    )
+    
+    // Create cosigner for short key variant
+    func NewShortKeyCosigner(
+        ctx *session.Context,
+        curveFamily curves.PairingFriendlyFamily[P1, FE1, P2, FE2, E, S],
+        shard *boldyreva02.Shard[P1, FE1, P2, FE2, E, S],
+        rogueKeyAlg bls.RogueKeyPreventionAlgorithm,
+    ) (*signing.Cosigner[P1, FE1, P2, FE2, E, S], error) {
+        cosigner, err := signing.NewShortKeyCosigner(
+            ctx,
+            curveFamily,
+            shard,
+            rogueKeyAlg, // bls.POP, bls.MessageAugmentation, or bls.Basic
+        )
+        if err != nil {
+            return nil, err
+        }
+        return cosigner, nil
+    }
+    ```
+  </Tab>
+  
+  <Tab title="Long Key">
+    ```go
+    // Create cosigner for long key variant
+    func NewLongKeyCosigner(
+        ctx *session.Context,
+        curveFamily curves.PairingFriendlyFamily[P1, FE1, P2, FE2, E, S],
+        shard *boldyreva02.Shard[P2, FE2, P1, FE1, E, S],
+        rogueKeyAlg bls.RogueKeyPreventionAlgorithm,
+    ) (*signing.Cosigner[P2, FE2, P1, FE1, E, S], error) {
+        cosigner, err := signing.NewLongKeyCosigner(
+            ctx,
+            curveFamily,
+            shard,
+            rogueKeyAlg,
+        )
+        if err != nil {
+            return nil, err
+        }
+        return cosigner, nil
+    }
+    ```
+  </Tab>
+</Tabs>
+
+### Produce Partial Signature
+
+Each party produces their partial signature independently:
+
+```go
+// Produce partial signature on message
+func ProducePartialSignature(
+    cosigner *signing.Cosigner[PK, PKFE, SG, SGFE, E, S],
+    message []byte,
+) (*boldyreva02.PartialSignature[SG, SGFE, PK, PKFE, E, S], error) {
+    partialSig, err := cosigner.ProducePartialSignature(message)
+    if err != nil {
+        return nil, err
+    }
+    
+    // Note: This can only be called once per cosigner instance (in round 1)
+    return partialSig, nil
+}
+```
+
+See `pkg/mpc/tsig/tbls/boldyreva02/signing/participant.go:213` for implementation.
+
+<Note>
+  `ProducePartialSignature` can only be called **once per signing session** (in round 1). The method automatically handles:
+  - Message augmentation (if using MessageAugmentation algorithm)
+  - POP signature generation (if using POP algorithm)
+  - Signing with the party's secret share
+</Note>
+
+### Aggregation
+
+The aggregator collects partial signatures and combines them:
+
+```go
+import (
+    "github.com/bronlabs/bron-crypto/pkg/mpc/tsig/tbls/boldyreva02/signing"
+    "github.com/bronlabs/bron-crypto/pkg/signatures/bls"
+)
+
+// Aggregate partial signatures into final BLS signature
+func AggregatePartialSignatures(
+    aggregator *signing.Aggregator[PK, PKFE, SG, SGFE, E, S],
+    partialSigs []*boldyreva02.PartialSignature[SG, SGFE, PK, PKFE, E, S],
+) (*bls.Signature[SG, SGFE, PK, PKFE, E, S], error) {
+    // Aggregator combines partial signatures
+    signature, err := aggregator.Aggregate(partialSigs)
+    if err != nil {
+        return nil, err
+    }
+    
+    // Signature is automatically verified before returning
+    return signature, nil
+}
+```
+
+## Complete Example
+
+<CodeGroup>
+```go Example: Threshold BLS Signing with POP
+package main
+
+import (
+    "fmt"
+    
+    "github.com/bronlabs/bron-crypto/pkg/base/curves/bls12381"
+    "github.com/bronlabs/bron-crypto/pkg/mpc/session"
+    "github.com/bronlabs/bron-crypto/pkg/mpc/tsig/tbls/boldyreva02"
+    "github.com/bronlabs/bron-crypto/pkg/mpc/tsig/tbls/boldyreva02/keygen"
+    "github.com/bronlabs/bron-crypto/pkg/mpc/tsig/tbls/boldyreva02/signing"
+    "github.com/bronlabs/bron-crypto/pkg/signatures/bls"
+)
+
+func ThresholdBLSSign() error {
+    // Use BLS12-381 curve
+    curve := bls12381.NewBLS12381()
+    
+    // Assume DKG completed, create short key shard
+    var dkgOutput *gennaro.DKGOutput[bls12381.G1Point, bls12381.Scalar]
+    shard, err := keygen.NewShortKeyShard[
+        bls12381.G1Point, bls12381.G1Field,
+        bls12381.G2Point, bls12381.G2Field,
+        bls12381.GTField, bls12381.Scalar,
+    ](dkgOutput)
+    if err != nil {
+        return fmt.Errorf("failed to create shard: %w", err)
+    }
+    
+    // Create session context
+    ctx := session.NewContext(
+        sessionID,
+        partyID,
+        quorum,
+        transcript,
+    )
+    
+    // Create cosigner with POP rogue key prevention
+    cosigner, err := signing.NewShortKeyCosigner(
+        ctx,
+        curve,
+        shard,
+        bls.POP, // Use Proof-of-Possession
+    )
+    if err != nil {
+        return fmt.Errorf("failed to create cosigner: %w", err)
+    }
+    
+    // Message to sign
+    message := []byte("Hello, threshold BLS!")
+    
+    // Each party independently produces partial signature
+    partialSig, err := cosigner.ProducePartialSignature(message)
+    if err != nil {
+        return fmt.Errorf("failed to produce partial signature: %w", err)
+    }
+    
+    // Partial signature includes:
+    // - SigmaI: signature on message
+    // - SigmaPopI: proof-of-possession (when using POP)
+    
+    // Send partial signature to aggregator
+    // (networking code omitted)
+    
+    // Aggregator creates aggregator instance
+    aggregator, err := signing.NewShortKeyAggregator(
+        ctx,
+        curve,
+        shard.PublicMaterial(),
+        bls.POP,
+        message,
+    )
+    if err != nil {
+        return fmt.Errorf("failed to create aggregator: %w", err)
+    }
+    
+    // Collect partial signatures from all parties
+    partialSigs := []*boldyreva02.PartialSignature[
+        bls12381.G2Point, bls12381.G2Field,
+        bls12381.G1Point, bls12381.G1Field,
+        bls12381.GTField, bls12381.Scalar,
+    ]{
+        partialSig1,
+        partialSig2,
+        partialSig3,
+    }
+    
+    // Aggregate into final signature
+    signature, err := aggregator.Aggregate(partialSigs)
+    if err != nil {
+        return fmt.Errorf("aggregation failed: %w", err)
+    }
+    
+    // Signature is ready to use
+    fmt.Printf("BLS signature: %x\n", signature.Bytes())
+    
+    // Verify signature
+    verifier, err := bls.NewShortKeyScheme(curve, bls.POP)
+    if err != nil {
+        return err
+    }
+    v, err := verifier.Verifier()
+    if err != nil {
+        return err
+    }
+    
+    err = v.Verify(signature, shard.PublicKey(), message)
+    if err != nil {
+        return fmt.Errorf("signature verification failed: %w", err)
+    }
+    
+    fmt.Println("Signature verified successfully!")
+    return nil
+}
+```
+</CodeGroup>
+
+## Signature Aggregation
+
+BLS signatures have the unique property that multiple signatures can be aggregated:
+
+```go
+import (
+    "github.com/bronlabs/bron-crypto/pkg/signatures/bls"
+)
+
+// Aggregate multiple BLS signatures into one
+func AggregateBLSSignatures(
+    scheme *bls.Scheme[PK, PKFE, SG, SGFE, E, S],
+    signatures []*bls.Signature[SG, SGFE, PK, PKFE, E, S],
+) (*bls.Signature[SG, SGFE, PK, PKFE, E, S], error) {
+    // Combine multiple signatures
+    aggregated := signatures[0]
+    for i := 1; i < len(signatures); i++ {
+        aggregated = aggregated.Aggregate(signatures[i])
+    }
+    
+    return aggregated, nil
+}
+```
+
+<Note>
+  Signature aggregation is useful for:
+  - **Multi-signature schemes**: Multiple parties signing the same message
+  - **Consensus protocols**: Validators signing the same block
+  - **Certificate transparency**: Aggregating signatures from multiple CAs
+</Note>
+
+## API Reference
+
+### Package: `boldyreva02`
+
+<ResponseField name="Shard[PK, PKFE, SG, SGFE, E, S]" type="type alias">
+  Alias for `tbls.Shard`, representing a party's secret share.
+  
+  **Location:** `pkg/mpc/tsig/tbls/boldyreva02/boldyreva02.go:46`
+</ResponseField>
+
+<ResponseField name="PublicMaterial[PK, PKFE, SG, SGFE, E, S]" type="type alias">
+  Alias for `tbls.PublicMaterial`, containing public information.
+  
+  **Location:** `pkg/mpc/tsig/tbls/boldyreva02/boldyreva02.go:54`
+</ResponseField>
+
+<ResponseField name="PartialSignature.Equal" type="method">
+  Checks if two partial signatures are equal.
+  
+  **Returns:** `bool`
+  
+  **Location:** `pkg/mpc/tsig/tbls/boldyreva02/boldyreva02.go:27`
+</ResponseField>
+
+<ResponseField name="PartialSignature.Bytes" type="method">
+  Returns byte representation of the partial signature.
+  
+  Concatenates message signature with POP signature (if present).
+  
+  **Returns:** `[]byte`
+  
+  **Location:** `pkg/mpc/tsig/tbls/boldyreva02/boldyreva02.go:36`
+</ResponseField>
+
+### Package: `boldyreva02/keygen`
+
+<ResponseField name="NewShortKeyShard" type="function">
+  Creates a threshold BLS shard for short key variant from DKG output.
+  
+  Short key: Public keys in G1 (smaller), signatures in G2 (larger).
+  
+  **Parameters:**
+  - `output`: DKG output
+  
+  **Returns:** `*tbls.Shard[PK, PKFE, SG, SGFE, E, S], error`
+  
+  **Location:** `pkg/mpc/tsig/tbls/boldyreva02/keygen/keygen.go:20`
+</ResponseField>
+
+<ResponseField name="NewLongKeyShard" type="function">
+  Creates a threshold BLS shard for long key variant from DKG output.
+  
+  Long key: Public keys in G2 (larger), signatures in G1 (smaller).
+  
+  **Parameters:**
+  - `output`: DKG output
+  
+  **Returns:** `*tbls.Shard[PK, PKFE, SG, SGFE, E, S], error`
+  
+  **Location:** `pkg/mpc/tsig/tbls/boldyreva02/keygen/keygen.go:43`
+</ResponseField>
+
+### Package: `boldyreva02/signing`
+
+<ResponseField name="NewShortKeyCosigner" type="function">
+  Creates a new cosigner for short key variant.
+  
+  **Parameters:**
+  - `ctx`: Session context
+  - `curveFamily`: Pairing-friendly curve family
+  - `shard`: Party's secret shard
+  - `rogueKeyAlg`: Rogue key prevention algorithm
+  
+  **Returns:** `*Cosigner[P1, FE1, P2, FE2, E, S], error`
+  
+  **Location:** `pkg/mpc/tsig/tbls/boldyreva02/signing/participant.go:72`
+</ResponseField>
+
+<ResponseField name="NewLongKeyCosigner" type="function">
+  Creates a new cosigner for long key variant.
+  
+  Same parameters as `NewShortKeyCosigner`.
+  
+  **Location:** `pkg/mpc/tsig/tbls/boldyreva02/signing/participant.go:146`
+</ResponseField>
+
+<ResponseField name="Cosigner.ProducePartialSignature" type="method">
+  Generates a partial BLS signature on the message.
+  
+  Can only be called once per signing session (in round 1).
+  
+  **Parameters:**
+  - `message`: Message to sign
+  
+  **Returns:** `*boldyreva02.PartialSignature[SG, SGFE, PK, PKFE, E, S], error`
+  
+  **Location:** `pkg/mpc/tsig/tbls/boldyreva02/signing/participant.go:213`
+</ResponseField>
+
+## Performance Characteristics
+
+<Tabs>
+  <Tab title="Signing">
+    | Operation | Complexity |
+    |-----------|------------|
+    | **Partial Signature** | 1 hash-to-curve + 1 scalar multiplication |
+    | **Aggregation** | O(n) point additions |
+    | **Verification** | 2 pairings |
+    
+    BLS signing is **very fast** compared to threshold ECDSA/Schnorr:
+    - No interactive rounds
+    - Simple scalar multiplication
+    - Deterministic (no nonce generation)
+  </Tab>
+  
+  <Tab title="Signature Size">
+    | Curve | Signature Size | Public Key Size |
+    |-------|----------------|------------------|
+    | **BLS12-381 (short key)** | ~96 bytes | ~48 bytes |
+    | **BLS12-381 (long key)** | ~48 bytes | ~96 bytes |
+    | **BN254 (short key)** | ~64 bytes | ~32 bytes |
+    | **BN254 (long key)** | ~32 bytes | ~64 bytes |
+    
+    For comparison:
+    - ECDSA signature: ~64 bytes
+    - Schnorr signature: ~64 bytes
+  </Tab>
+  
+  <Tab title="Verification">
+    BLS verification requires **2 pairing operations**, which are computationally expensive:
+    
+    | Curve | Pairing Time |
+    |-------|-------------|
+    | **BLS12-381** | ~2-3ms |
+    | **BN254** | ~1-2ms |
+    
+    However, batch verification can amortize costs across multiple signatures.
+  </Tab>
+</Tabs>
+
+## References
+
+<Card title="Boldyreva02 Paper" icon="file-pdf" href="https://link.springer.com/chapter/10.1007/3-540-36288-6_3">
+  **Threshold Signatures, Multisignatures and Blind Signatures Based on the Gap-Diffie-Hellman-Group Signature Scheme**
+  
+  Alexandra Boldyreva, 2002
+  
+  Public Key Cryptography (PKC) 2003
+</Card>
+
+## Related
+
+<CardGroup cols={2}>
+  <Card title="BLS Signatures" icon="signature" href="/api/primitives/signatures">
+    Standard BLS signature API
+  </Card>
+  <Card title="Elliptic Curves" icon="draw-circle" href="/api/base/curves">
+    BLS12-381 and other curve implementations
+  </Card>
+  <Card title="MPC Protocols" icon="network-wired" href="/advanced/mpc-protocols">
+    Distributed key generation and MPC protocols
+  </Card>
+  <Card title="Threshold ECDSA" icon="key" href="/threshold-signatures/ecdsa">
+    Alternative threshold signature schemes
+  </Card>
+</CardGroup>

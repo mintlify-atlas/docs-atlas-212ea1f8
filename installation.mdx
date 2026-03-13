@@ -1,0 +1,190 @@
+---
+title: Installation
+description: Set up Bron Crypto library with all required dependencies
+---
+
+## Prerequisites
+
+Before installing Bron Crypto, ensure you have the following dependencies installed:
+
+<Steps>
+  <Step title="Go 1.26 or later">
+    The library requires Go 1.26 or later. Check your Go version:
+    
+    ```bash
+    go version
+    ```
+    
+    If you need to install or upgrade Go, visit [golang.org/dl](https://golang.org/dl/)
+  </Step>
+
+  <Step title="C/C++ Toolchain">
+    A C/C++ compiler is required for CGO support. The library has been tested with GCC, but Clang should also work.
+    
+    **Linux (Ubuntu/Debian):**
+    ```bash
+    sudo apt-get install build-essential
+    ```
+    
+    **macOS:**
+    ```bash
+    xcode-select --install
+    ```
+  </Step>
+
+  <Step title="CMake and Ninja">
+    These build tools are required to compile BoringSSL.
+    
+    **Linux (Ubuntu/Debian):**
+    ```bash
+    sudo apt-get install cmake ninja-build
+    ```
+    
+    **macOS:**
+    ```bash
+    brew install cmake ninja
+    ```
+  </Step>
+
+  <Step title="Git">
+    Git is used to vendor BoringSSL during the build process.
+    
+    ```bash
+    git --version
+    ```
+  </Step>
+</Steps>
+
+## Installing the Library
+
+Add Bron Crypto to your Go project:
+
+```bash
+go get github.com/bronlabs/bron-crypto
+```
+
+<Warning>
+  This library requires CGO and links against BoringSSL. Simply running `go get` will not be sufficient to build projects using this library. You must follow the BoringSSL setup steps below.
+</Warning>
+
+## BoringSSL Setup
+
+Bron Crypto links against a vendored BoringSSL build (static `libcrypto.a`). This is **required** for the CGO code to compile.
+
+### Automatic Setup
+
+If you've cloned the Bron Crypto repository, you can use the Makefile to automatically build BoringSSL:
+
+```bash
+make build-boringssl
+```
+
+This command will:
+- Clone BoringSSL at the pinned tag (currently `0.20251124.0`) into `thirdparty/boringssl/`
+- Build `libcrypto.a` using `cmake` and `ninja`
+- Output the compiled library to `thirdparty/boringssl/build/`
+
+### Full Build
+
+To build both BoringSSL and all Go packages with correct CGO flags:
+
+```bash
+make build
+```
+
+This will:
+1. Build BoringSSL if not already built
+2. Compile all Go packages with the correct `CGO_CFLAGS` and `CGO_LDFLAGS`
+
+## CGO Environment Variables
+
+If you want to run tests or build targets locally in your IDE or CLI, you need to set the correct CGO environment variables to link against BoringSSL.
+
+<Note>
+  The exact paths depend on where you've cloned the Bron Crypto repository. Adjust the paths accordingly.
+</Note>
+
+```bash
+export CGO_CFLAGS="-I/path/to/bron-crypto/thirdparty/boringssl/include"
+export CGO_LDFLAGS="-L/path/to/bron-crypto/thirdparty/boringssl/build -lcrypto"
+```
+
+With these variables set, you can run standard Go commands:
+
+```bash
+go build ./...
+go test ./...
+```
+
+## Makefile Targets
+
+The repository provides several Makefile targets that automatically inject the required CGO flags:
+
+<CardGroup cols={2}>
+  <Card title="make build" icon="hammer">
+    Build BoringSSL and compile all Go packages
+  </Card>
+  
+  <Card title="make test" icon="flask">
+    Run all tests with proper CGO configuration
+  </Card>
+  
+  <Card title="make bench" icon="gauge">
+    Run benchmarks across all packages
+  </Card>
+  
+  <Card title="make lint" icon="check">
+    Run linters with CGO support
+  </Card>
+</CardGroup>
+
+### Additional Targets
+
+```bash
+# Run tests with race detector
+make test-race
+
+# Generate coverage report
+make coverage
+
+# Auto-fix linting issues
+make lint-fix
+
+# Clean build artifacts and BoringSSL
+make clean
+```
+
+## Docker-Based Workflow (Optional)
+
+For a clean, reproducible build environment, you can use Docker:
+
+```bash
+./run-in-docker.sh make build
+./run-in-docker.sh make test
+```
+
+This approach:
+- Builds from the provided `build.Dockerfile`
+- Mounts the repository at `/src`
+- Uses a separate build prefix (`docker-`) to avoid conflicts with host builds
+- Ensures consistent builds across different platforms
+
+<Note>
+  The Docker workflow keeps build artifacts completely isolated from your host filesystem.
+</Note>
+
+## Verification
+
+To verify your installation is working correctly, try building the library:
+
+```bash
+make build
+```
+
+You should see output indicating successful compilation of BoringSSL followed by successful Go package builds. If you encounter errors, ensure all prerequisites are properly installed and CGO environment variables are correctly set.
+
+## Next Steps
+
+<Card title="Quickstart Guide" icon="rocket" href="/quickstart">
+  Learn how to use Bron Crypto with a simple threshold signature example
+</Card>

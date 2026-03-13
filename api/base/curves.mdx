@@ -1,0 +1,332 @@
+---
+title: "Curves"
+description: "Elliptic curve implementations and interfaces"
+---
+
+The `curves` package provides implementations of various elliptic curves used in cryptographic applications, including secp256k1, P-256, Curve25519, Edwards25519, BLS12-381, and the Pasta curves (Pallas/Vesta).
+
+## Available Curves
+
+### Prime Order Curves
+
+#### K256 (secp256k1)
+
+The secp256k1 curve used in Bitcoin and Ethereum.
+
+```go
+import "github.com/bronlabs/bron-crypto/pkg/base/curves/k256"
+
+curve := k256.NewCurve()
+baseField := k256.NewBaseField()
+scalarField := k256.NewScalarField()
+```
+
+**Constants:**
+- `CurveName`: `"secp256k1"`
+- `Hash2CurveSuite`: `"secp256k1_XMD:SHA-256_SSWU_RO_"`
+- `Hash2CurveScalarSuite`: `"secp256k1_XMD:SHA-256_SSWU_RO_SC_"`
+
+**Key Methods:**
+- `FromCompressed(input []byte) (*Point, error)` - Decode a 33-byte compressed point
+- `FromUncompressed(input []byte) (*Point, error)` - Decode a 65-byte uncompressed point
+- `FromAffine(x, y *BaseFieldElement) (*Point, error)` - Create point from affine coordinates
+- `Hash(bytes []byte) (*Point, error)` - Hash-to-curve mapping
+- `MultiScalarMul(scalars []*Scalar, points []*Point) (*Point, error)` - Multi-scalar multiplication
+
+#### P256 (NIST P-256)
+
+The NIST P-256 curve (also known as secp256r1).
+
+```go
+import "github.com/bronlabs/bron-crypto/pkg/base/curves/p256"
+
+curve := p256.NewCurve()
+scalarField := p256.NewScalarField()
+```
+
+**Constants:**
+- `CurveName`: `"P-256"`
+- Interoperable with Go's `crypto/elliptic` package
+
+#### Edwards25519
+
+The Edwards25519 curve, the twisted Edwards form of Curve25519.
+
+```go
+import "github.com/bronlabs/bron-crypto/pkg/base/curves/edwards25519"
+
+curve := edwards25519.NewCurve()
+point, err := curve.FromCompressed(compressed32Bytes)
+```
+
+**Properties:**
+- Cofactor: 8
+- Compressed point size: 32 bytes
+- `Hash2CurveSuite`: `"edwards25519_XMD:SHA-512_ELL2_NU_"`
+
+**Unique Features:**
+- `IsTorsionFree() bool` - Check if point is in the prime-order subgroup
+- `AsPrimeSubGroupPoint() (*PrimeSubGroupPoint, error)` - Convert to prime subgroup point
+
+#### Curve25519
+
+The Montgomery form of Curve25519, used in X25519 key exchange.
+
+```go
+import "github.com/bronlabs/bron-crypto/pkg/base/curves/curve25519"
+
+curve := curve25519.NewCurve()
+```
+
+**Properties:**
+- Cofactor: 8
+- `CurveName`: `"curve25519"`
+- Uses u-coordinate only for Montgomery ladder
+
+#### Pasta Curves (Pallas/Vesta)
+
+Cycles of elliptic curves designed for recursive SNARKs.
+
+```go
+import "github.com/bronlabs/bron-crypto/pkg/base/curves/pasta"
+
+// Pallas curve
+pallasCurve := pasta.NewPallasCurve()
+pallasScalarField := pasta.NewPallasScalarField()
+
+// Vesta curve
+vestaCurve := pasta.NewVestaCurve()
+vestaScalarField := pasta.NewVestaScalarField()
+```
+
+**Properties:**
+- Cofactor: 1 (prime order)
+- Hash2Curve: Uses BLAKE2b
+- Form a 2-cycle: Pallas base field = Vesta scalar field, and vice versa
+
+### Pairing-Friendly Curves
+
+#### BLS12-381
+
+A pairing-friendly curve with 128-bit security level.
+
+```go
+import "github.com/bronlabs/bron-crypto/pkg/base/curves/pairable"
+
+family := pairable.NewBLS12381()
+g1 := family.SourceSubGroup()    // G1 group
+g2 := family.TwistedSubGroup()   // G2 group
+gt := family.TargetSubGroup()    // GT group (multiplicative)
+```
+
+**Pairing Operations:**
+```go
+// Get pairing engine
+ppe, exists := family.GetPPE(algebra.Optimal)
+
+// Compute pairing
+result := ppe.Pair(g1Point, g2Point)
+
+// Multi-pairing (product of pairings)
+ppe.PairNew()
+ppe.PairAdd(p1, q1)
+ppe.PairAdd(p2, q2)
+result := ppe.PairEnd()
+```
+
+**Properties:**
+- Type III pairing (no efficiently computable homomorphism G2 → G1)
+- Embedding degree: 12
+- G1 points are on E(Fp): y² = x³ + 4
+- G2 points are on E'(Fp²): y² = x³ + 4(1 + i)
+
+## Core Interfaces
+
+### Curve Interface
+
+All curves implement the `curves.Curve` interface:
+
+```go
+type Curve[P Point[P, F, S], F algebra.FiniteFieldElement[F], 
+           S algebra.PrimeFieldElement[S]] interface {
+    EllipticCurve[P, F, S]
+    algebra.PrimeOrderEllipticCurve[P, F, S]
+    
+    // Hash message to curve point with domain separation
+    HashWithDst(dst string, message []byte) (P, error)
+    
+    // Get the scalar field
+    ScalarField() algebra.PrimeField[S]
+}
+```
+
+### Point Interface
+
+Curve points implement the `curves.Point` interface:
+
+```go
+type Point[P algebra.EllipticCurvePoint[P, F, S], 
+           F algebra.FiniteFieldElement[F],
+           S algebra.PrimeFieldElement[S]] interface {
+    algebra.PrimeOrderEllipticCurvePoint[P, F, S]
+    ECPoint[P, F, S]
+    
+    // Point operations
+    Add(other P) P          // Point addition
+    Neg() P                 // Point negation
+    ScalarMul(s *S) P       // Scalar multiplication
+    IsZero() bool           // Check if identity element
+    Equal(other P) bool     // Point equality
+    
+    // Serialization
+    Bytes() []byte
+    ToCompressed() []byte
+    ToUncompressed() []byte
+    
+    // Affine coordinates
+    AffineX() (*F, error)
+    AffineY() (*F, error)
+}
+```
+
+### EllipticCurve Interface
+
+```go
+type EllipticCurve[P ECPoint[P, F, S], F algebra.FiniteFieldElement[F],
+                   S algebra.UintLike[S]] interface {
+    algebra.EllipticCurve[P, F, S]
+    
+    // Get the designated generator of the prime-order subgroup
+    PrimeSubGroupGenerator() P
+    
+    // Get the scalar ring Z/nZ where n is the prime order
+    ScalarRing() algebra.ZModLike[S]
+    
+    // Get the base field
+    BaseField() algebra.FiniteField[F]
+}
+```
+
+## Scalar Operations
+
+All curves provide scalar arithmetic through their scalar fields:
+
+```go
+scalarField := curve.ScalarField()
+
+// Create scalars
+a := scalarField.New()
+a.FromBytes(bytes)
+
+// Arithmetic
+b := scalarField.New()
+c := a.Mul(b)        // Multiplication
+d := a.Add(b)        // Addition
+e := a.Inv()         // Multiplicative inverse
+
+// Random sampling
+random := scalarField.Random(rand.Reader)
+```
+
+## Point Encoding Formats
+
+### Compressed Encoding
+
+Most efficient encoding, typically 33 bytes for 256-bit curves:
+- 1 byte: sign/type indicator (0x02 or 0x03)
+- 32 bytes: x-coordinate
+- y-coordinate is computed from x and sign bit
+
+```go
+compressed := point.ToCompressed()
+point2, err := curve.FromCompressed(compressed)
+```
+
+### Uncompressed Encoding
+
+Full coordinate encoding, typically 65 bytes:
+- 1 byte: type indicator (0x04)
+- 32 bytes: x-coordinate  
+- 32 bytes: y-coordinate
+
+```go
+uncompressed := point.ToUncompressed()
+point2, err := curve.FromUncompressed(uncompressed)
+```
+
+## Hash-to-Curve
+
+All curves support hash-to-curve operations following RFC 9380:
+
+```go
+// Default hash-to-curve
+point, err := curve.Hash(message)
+
+// With custom domain separation tag
+point, err := curve.HashWithDst("custom-dst", message)
+```
+
+Each curve uses an appropriate hash-to-curve suite:
+- **K256**: XMD with SHA-256, SSWU mapping
+- **Edwards25519**: XMD with SHA-512, Elligator 2
+- **Pasta**: XMD with BLAKE2b, SSWU mapping
+
+## Multi-Scalar Multiplication
+
+Efficient computation of linear combinations of points:
+
+```go
+// Compute s1*P1 + s2*P2 + ... + sn*Pn
+scalars := []*Scalar{s1, s2, s3}
+points := []*Point{p1, p2, p3}
+result, err := curve.MultiScalarMul(scalars, points)
+```
+
+This is significantly faster than computing each scalar multiplication separately.
+
+## Usage Example
+
+```go
+package main
+
+import (
+    "crypto/rand"
+    "fmt"
+    "github.com/bronlabs/bron-crypto/pkg/base/curves/k256"
+)
+
+func main() {
+    // Initialize curve
+    curve := k256.NewCurve()
+    scalarField := curve.ScalarField()
+    
+    // Generate random scalar
+    scalar := scalarField.Random(rand.Reader)
+    
+    // Get generator point
+    generator := curve.Generator()
+    
+    // Scalar multiplication
+    publicKey := generator.ScalarMul(scalar)
+    
+    // Serialize point
+    compressed := publicKey.ToCompressed()
+    fmt.Printf("Public key: %x\n", compressed)
+    
+    // Deserialize
+    recovered, err := curve.FromCompressed(compressed)
+    if err != nil {
+        panic(err)
+    }
+    
+    // Verify equality
+    if !publicKey.Equal(recovered) {
+        panic("point serialization failed")
+    }
+}
+```
+
+## Related Interfaces
+
+- [Algebra](/api/base/algebra) - Algebraic structures and group operations
+- [Number Theory](/api/base/number-theory) - Prime fields and modular arithmetic

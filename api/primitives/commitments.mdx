@@ -1,0 +1,311 @@
+---
+title: Commitments
+description: Commitment scheme interfaces and implementations
+---
+
+The commitments package provides cryptographic commitment schemes that allow a party to commit to a value while keeping it hidden, with the ability to reveal it later.
+
+## Core Interfaces
+
+### Scheme
+
+The main commitment scheme interface that exposes committer, verifier, and key material.
+
+```go
+type Scheme[K Key, W Witness, M Message, C Commitment[C], 
+    COM Committer[W, M, C], VF Verifier[W, M, C]] interface
+```
+
+<ParamField path="K" type="Key">
+  Scheme configuration or Common Reference String (CRS) material
+</ParamField>
+
+<ParamField path="W" type="Witness">
+  The randomness used to hide the message
+</ParamField>
+
+<ParamField path="M" type="Message">
+  The plaintext being committed
+</ParamField>
+
+<ParamField path="C" type="Commitment[C]">
+  The opaque commitment value
+</ParamField>
+
+<ParamField path="COM" type="Committer[W, M, C]">
+  Committer interface implementation
+</ParamField>
+
+<ParamField path="VF" type="Verifier[W, M, C]">
+  Verifier interface implementation
+</ParamField>
+
+#### Methods
+
+**Name() Name**
+
+Returns the identifier of the commitment scheme.
+
+**Committer(...CommitterOption[COM, W, M, C]) (COM, error)**
+
+Returns a committer configured with the scheme and provided options.
+
+**Verifier(...VerifierOption[VF, W, M, C]) (VF, error)**
+
+Returns a verifier compatible with commitments produced by the scheme.
+
+**Key() K**
+
+Exposes the scheme key material.
+
+### Committer
+
+Produces commitments from messages with optional caller-supplied witnesses.
+
+```go
+type Committer[W Witness, M Message, C Commitment[C]] interface
+```
+
+#### Methods
+
+**Commit(message M, prng io.Reader) (C, W, error)**
+
+Samples fresh randomness and commits to a message, returning the commitment and witness.
+
+<ParamField path="message" type="M">
+  The message to commit to
+</ParamField>
+
+<ParamField path="prng" type="io.Reader">
+  Random number generator for witness sampling
+</ParamField>
+
+<ResponseField name="commitment" type="C">
+  The commitment value
+</ResponseField>
+
+<ResponseField name="witness" type="W">
+  The random witness used
+</ResponseField>
+
+**CommitWithWitness(message M, witness W) (C, error)**
+
+Commits to a message using caller-supplied witness randomness.
+
+<ParamField path="message" type="M">
+  The message to commit to
+</ParamField>
+
+<ParamField path="witness" type="W">
+  Caller-provided randomness
+</ParamField>
+
+<ResponseField name="commitment" type="C">
+  The commitment value
+</ResponseField>
+
+### Verifier
+
+Checks commitments against messages and witnesses.
+
+```go
+type Verifier[W Witness, M Message, C Commitment[C]] interface
+```
+
+#### Methods
+
+**Verify(commitment C, message M, witness W) error**
+
+Verifies that a commitment was correctly formed for the given message and witness.
+
+<ParamField path="commitment" type="C">
+  The commitment to verify
+</ParamField>
+
+<ParamField path="message" type="M">
+  The purported committed message
+</ParamField>
+
+<ParamField path="witness" type="W">
+  The witness randomness used
+</ParamField>
+
+### Commitment
+
+Represents an opaque commitment value.
+
+```go
+type Commitment[C any] base.Equatable[C]
+```
+
+#### ReRandomisableCommitment
+
+Supports re-randomisation of an existing commitment.
+
+```go
+type ReRandomisableCommitment[C Commitment[C], W Witness, K Key] interface
+```
+
+**ReRandomiseWithWitness(K, W) (C, error)**
+
+Re-randomises an existing commitment using caller-supplied witness shift.
+
+**ReRandomise(K, io.Reader) (C, W, error)**
+
+Re-randomises an existing commitment using fresh randomness shift.
+
+## Homomorphic Commitments
+
+### HomomorphicScheme
+
+A commitment scheme supporting homomorphic operations on commitments.
+
+```go
+type HomomorphicScheme[
+    K Key,
+    W interface {
+        Witness
+        algebra.HomomorphicLike[W, WT]
+    }, WT algebra.GroupElement[WT],
+    M interface {
+        Message
+        algebra.HomomorphicLike[M, MT]
+    }, MT algebra.GroupElement[MT],
+    C interface {
+        Commitment[C]
+        algebra.HomomorphicLike[C, CT]
+        algebra.Actable[C, M]
+    }, CT algebra.GroupElement[CT],
+    CO Committer[W, M, C], VF Verifier[W, M, C],
+] Scheme[K, W, M, C, CO, VF]
+```
+
+Homomorphic commitments allow operations on committed values without revealing them.
+
+### GroupHomomorphicScheme
+
+Extends HomomorphicScheme with explicit group structure.
+
+```go
+type GroupHomomorphicScheme[...] interface
+```
+
+**Group() G**
+
+Exposes the underlying abelian group structure.
+
+## Implementations
+
+### Pedersen Commitments
+
+Location: `pkg/commitments/pedersen/`
+
+Perfectly hiding commitment scheme based on the discrete logarithm problem.
+
+```go
+const Name commitments.Name = "pedersen"
+```
+
+**NewScheme[E, S](key *Key[E, S]) (*Scheme[E, S], error)**
+
+Creates a new Pedersen commitment scheme with the provided key.
+
+<ParamField path="key" type="*Key[E, S]">
+  The commitment key containing group generators
+</ParamField>
+
+<ParamField path="E" type="algebra.PrimeGroupElement[E, S]">
+  Prime group element type
+</ParamField>
+
+<ParamField path="S" type="algebra.PrimeFieldElement[S]">
+  Prime field element type (scalars)
+</ParamField>
+
+The Pedersen scheme is:
+- **Perfectly hiding**: The commitment reveals no information about the message
+- **Computationally binding**: Requires discrete log hardness to open to different values
+- **Homomorphic**: Supports addition of committed values
+
+### Hash-Based Commitments
+
+Location: `pkg/commitments/hash/`
+
+HMAC-based commitment scheme for arbitrary byte messages.
+
+```go
+const Name commitments.Name = "KMACBasedCommitmentScheme"
+```
+
+**NewScheme(key Key) (*Scheme, error)**
+
+Constructs a hash-based commitment scheme with the provided HMAC key.
+
+<ParamField path="key" type="Key">
+  32-byte HMAC key (must not be all zeros)
+</ParamField>
+
+**NewKeyFromCRSBytes(sid network.SID, dst string, crs ...[]byte) (Key, error)**
+
+Derives a commitment key from session ID, domain separation tag, and CRS transcripts.
+
+<ParamField path="sid" type="network.SID">
+  Session ID (must not be zero)
+</ParamField>
+
+<ParamField path="dst" type="string">
+  Domain separation tag (must not be empty)
+</ParamField>
+
+<ParamField path="crs" type="...[]byte">
+  Common reference string material
+</ParamField>
+
+Hash-based commitments are:
+- **Computationally hiding**: Security based on HMAC properties
+- **Computationally binding**: Security based on HMAC collision resistance
+- **Non-malleable**: Uses HMAC with keyed hash
+
+### IND-CPA-COM
+
+Location: `pkg/commitments/indcpacom/`
+
+Commitment scheme constructed from any IND-CPA secure encryption scheme.
+
+```go
+func NewScheme[SK, PK, M, C, N, KG, ENC, DEC](
+    encScheme encryption.Scheme[SK, PK, M, C, N, KG, ENC, DEC],
+    key *Key[PK],
+) (*Scheme[SK, PK, M, C, N, KG, ENC, DEC], error)
+```
+
+<ParamField path="encScheme" type="encryption.Scheme">
+  The underlying encryption scheme (must support linear randomisation)
+</ParamField>
+
+<ParamField path="key" type="*Key[PK]">
+  Public key for the encryption scheme
+</ParamField>
+
+Converts any semantically secure encryption scheme into a commitment scheme where:
+- Commitment = Encryption of message
+- Witness = Encryption nonce/randomness
+- Opening = Revealing the nonce
+
+## Type Aliases
+
+```go
+type Name string                  // Commitment scheme identifier
+type Key any                      // Scheme configuration/CRS
+type Message any                  // Plaintext being committed
+type Witness any                  // Randomness hiding the message
+```
+
+## Functional Options
+
+```go
+type CommitterOption[COM, W, M, C] = func(COM) error
+type VerifierOption[VF, W, M, C] = func(VF) error
+```
+
+Options allow customization of committer and verifier behavior without changing the core interfaces.

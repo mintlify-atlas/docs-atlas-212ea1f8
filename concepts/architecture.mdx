@@ -1,0 +1,201 @@
+---
+title: 'Architecture'
+description: 'Understanding the structure and organization of Bron Crypto'
+---
+
+## Package Organization
+
+Bron Crypto is organized into a hierarchical package structure that separates foundational primitives from higher-level protocols. The main packages are located under `pkg/` and follow a layered architecture:
+
+### Core Foundation Layer: `base/`
+
+The `base` package provides foundational primitives used throughout the library:
+
+- **Elliptic Curves** (`curves/`) - Implementations of various elliptic curves including:
+  - K256 (secp256k1) - with fiat-cryptography generated implementations
+  - P256 (NIST P-256)
+  - Curve25519 and Edwards25519
+  - Pairing-friendly curves (BLS12-381)
+  - Pasta curves
+
+- **Number Theory** (`nt/`) - Foundational number theory primitives:
+  - `numct/` - Constant-time arbitrary precision integers wrapping [saferith](https://github.com/cronokirby/saferith) and [BoringSSL](https://github.com/google/boringssl)
+  - `num/` - Typed number structures with algebraic semantics
+  - `cardinal/` - Cardinal numbers for representing group orders
+  - `modular/` - Fast modular arithmetic with CRT optimization
+  - `crt/` - Chinese Remainder Theorem machinery
+  - `znstar/` - Multiplicative unit groups for RSA and Paillier cryptosystems
+
+- **Algebra** (`algebra/`) - Abstract algebraic structures and CRTP-based implementations
+- **Data Structures** (`datastructures/`) - Specialized data structures for cryptographic applications
+- **CGO Bindings** (`cgo/boring/`) - Integration with BoringSSL for performance-critical operations
+
+### Cryptographic Primitives Layer
+
+Building on the foundation, several packages provide standard cryptographic primitives:
+
+- **Commitments** (`commitments/`) - Commitment scheme implementations with homomorphic properties
+- **Encryption** (`encryption/`) - Public key encryption schemes including:
+  - Paillier encryption
+  - Hybrid encryption with KEM/DEM abstraction (see `kemdem.go`)
+  - Support for homomorphic operations
+- **Hashing** (`hashing/`) - Cryptographic hash functions and hash-to-curve implementations
+- **Signatures** (`signatures/`) - Digital signature schemes
+- **Key Agreement** (`key_agreement/`) - Key exchange protocols
+- **Oblivious Transfer** (`ot/`) - OT protocols with base and extension variants
+
+### Zero-Knowledge Proofs Layer: `proofs/`
+
+The proofs package provides a modular framework for constructing zero-knowledge proofs:
+
+- **Sigma Protocols** (`sigma/`) - Generic sigma protocol interface with:
+  - **Compilers** (`compiler/`) - Make sigma protocols non-interactive:
+    - Fiat-Shamir
+    - Fischlin
+    - Randomised Fischlin
+  - **Composition** (`compose/`) - Combine protocols:
+    - AND composition (`sigand/`)
+    - OR composition (`sigor/`)
+- **Discrete Log Proofs** (`dlog/`) - Proofs of knowledge for discrete logarithms
+- **Paillier Proofs** (`paillier/`) - Zero-knowledge proofs for Paillier encryption
+- **Okamoto Commitments** (`okamoto/`) - Commitment-based proof protocols
+
+### Multi-Party Computation Layer: `mpc/`
+
+The MPC package contains protocols for secure multi-party computation:
+
+- **Threshold Signatures** (`tsig/`) - The library's primary focus:
+  - `tschnorr/lindell22/` - Threshold Schnorr (Lindell22)
+  - `tecdsa/dkls23/` - Threshold ECDSA (DKLs23) with three variants:
+    - Using OT extensions (paper-compatible)
+    - Without OT extensions (BBOT)
+    - Generating base OT during signing
+  - `tecdsa/lindell17/` - Threshold ECDSA (Lindell17)
+  - `tbls/boldyreva02/` - Threshold BLS (Boldyreva02)
+- **Secret Sharing** (`sharing/`) - Shamir secret sharing and access structures
+- **Distributed Key Generation** (`dkg/`) - DKG protocols
+- **Share Refresh** (`refresh/`) - Protocol for refreshing shares
+- **Recovery** (`recovery/`) - Share recovery mechanisms
+- **Session Management** (`session/`) - Managing multi-party sessions
+- **Advanced Primitives** (`aor/`, `rvole/`, `zero/`) - Specialized MPC building blocks
+
+### Network Abstraction Layer: `network/`
+
+The network package provides transport-agnostic utilities for coordinating multi-party protocols:
+
+<Card title="Key Features" icon="network-wired">
+  - **Session IDs**: 32-byte identifiers for protocol scoping
+  - **Message Routing**: Correlation-aware routing with buffering
+  - **Transport Abstraction**: User-supplied `Delivery` interface
+  - **Echo Broadcast**: Three-round echo broadcast implementation
+</Card>
+
+The network layer deliberately does **not** implement the actual transport. Instead:
+- Callers provide a `Delivery` implementation for their environment
+- The `Router` wraps delivery to add correlation IDs and buffering
+- Messages are CBOR-encoded with type safety
+- Helpers like `ExchangeUnicastSimple` simplify common patterns
+
+### Transcripts Layer: `transcripts/`
+
+Manages Fiat-Shamir transcripts for non-interactive proofs.
+
+## Stateless Protocol Design
+
+<Warning>
+  The threshold signing protocols are designed to be **stateless**. Orchestrating them, including the networking layer implementation, is **not in scope** of this library.
+</Warning>
+
+Each protocol provides:
+- Clean round-based interfaces
+- No built-in persistence or state management
+- No assumptions about transport mechanisms
+- Pure computation focused on cryptographic operations
+
+This design allows:
+- Maximum flexibility in deployment scenarios
+- Easy integration with existing infrastructure
+- Testability through in-memory transports
+- Clear separation of concerns between cryptography and orchestration
+
+## Module Relationships
+
+The architecture follows a strict dependency hierarchy:
+
+```
+mpc/ (threshold signatures)
+  ↓
+proofs/ + encryption/ + commitments/ + ot/
+  ↓
+base/ (curves, number theory, algebra)
+  ↓
+numct (constant-time arithmetic) + CGO (BoringSSL)
+```
+
+<Info>
+  **Design Principle**: Higher layers depend on lower layers, but never the reverse. This ensures that foundational components remain general-purpose and reusable.
+</Info>
+
+## Interface-Driven Design
+
+The library makes extensive use of Go interfaces and generics to maximize flexibility:
+
+- **Commitment schemes** define generic `Committer`, `Verifier`, and `Scheme` interfaces (see `pkg/commitments/commitments.go:62-71`)
+- **Encryption schemes** separate `KeyGenerator`, `Encrypter`, and `Decrypter` concerns (see `pkg/encryption/encryption.go:80-88`)
+- **Hybrid encryption** abstracts KEM/DEM patterns for composability (see `pkg/encryption/kemdem.go:54-69`)
+
+This allows:
+- Swapping implementations without changing protocol code
+- Adding new schemes that satisfy existing interfaces
+- Compile-time type safety with Go generics
+- Clear contracts between components
+
+## Side-Channel Resistance Layering
+
+The library employs a **layered approach** to side-channel resistance:
+
+<Steps>
+  <Step title="Foundation Layer">
+    Constant-time implementations at the lowest level:
+    - Elliptic curve operations (fiat-cryptography generated)
+    - Big integer arithmetic (`numct/` wrapping saferith and BoringSSL)
+  </Step>
+  
+  <Step title="Protocol Layer">
+    Higher-level protocols built on the constant-time foundation:
+    - May not be fully side-channel resistant themselves
+    - Rely on the foundation to protect secret values
+  </Step>
+</Steps>
+
+This architectural decision balances:
+- **Security**: Critical operations use constant-time implementations
+- **Performance**: Higher-level code can use standard control flow
+- **Practicality**: Full constant-time protocols are often impractical or unnecessary
+
+<Note>
+  See [Security Model](/concepts/security-model) for details on the library's security assumptions.
+</Note>
+
+## Reusability Through Modularity
+
+The architecture emphasizes reusability:
+
+**Example: CRT and Modular Arithmetic**
+
+The Chinese Remainder Theorem (`pkg/base/nt/crt`) and fast modular arithmetic (`pkg/base/nt/modular`) are implemented independently so that:
+- Paillier encryption (`pkg/encryption/paillier/`) can use them
+- Future RSA implementations can reuse the same code
+- Other applications requiring modular arithmetic benefit automatically
+
+**Example: Sigma Protocol Composition**
+
+Sigma protocols are designed for composition with minimal additional code:
+- Create a basic protocol once
+- Apply different compilers (Fiat-Shamir, Fischlin, etc.)
+- Compose with AND/OR operators
+- All combinations work without protocol-specific modifications
+
+<Tip>
+  This modular design means cryptographic components can be mixed and matched, reducing code duplication and audit surface.
+</Tip>

@@ -1,0 +1,367 @@
+---
+title: "Session Management"
+description: "API reference for MPC session context and state management"
+---
+
+## Overview
+
+The `session` package implements the session seed setup protocol used to derive pairwise seeds, a common session ID, and transcript state for threshold protocols. It provides the foundational context management for multi-party computation protocols.
+
+**Package**: `github.com/bronlabs/bron-crypto/pkg/mpc/session`
+
+## Context
+
+```go
+type Context struct {
+    // contains filtered or unexported fields
+}
+```
+
+Stores session state including derived seeds, transcript, and quorum information. The context is established through a multi-round setup protocol and provides cryptographic randomness for subsequent protocols.
+
+### NewContext
+
+```go
+func NewContext(
+    id sharing.ID,
+    quorum network.Quorum,
+    commonSeed []byte,
+    pairwiseSeeds map[sharing.ID][]byte,
+) (*Context, error)
+```
+
+Constructs a session context from the common seed and pairwise seeds. This is typically called after completing the session setup protocol.
+
+**Parameters:**
+- `id` - Local participant's sharing ID (must be non-zero)
+- `quorum` - Set of all participants in the session (size ≥ 2)
+- `commonSeed` - Seed shared by all parties for deriving session ID
+- `pairwiseSeeds` - Map of pairwise seeds shared between this party and each other party
+
+**Returns:**
+- Session context with initialized transcript and SHAKE-based PRNGs
+- Error if arguments are invalid or if any pairwise seed is missing
+
+**Location**: pkg/mpc/session/context.go:42
+
+### Methods
+
+#### HolderID
+
+```go
+func (ctx *Context) HolderID() sharing.ID
+```
+
+Returns the local participant ID.
+
+**Location**: pkg/mpc/session/context.go:99
+
+#### SessionID
+
+```go
+func (ctx *Context) SessionID() network.SID
+```
+
+Returns the session identifier derived from the common seed. The SID uniquely identifies this protocol execution and is used for binding messages to the session.
+
+**Location**: pkg/mpc/session/context.go:104
+
+#### Quorum
+
+```go
+func (ctx *Context) Quorum() ds.Set[sharing.ID]
+```
+
+Returns the current quorum as an immutable set.
+
+**Location**: pkg/mpc/session/context.go:128
+
+#### Transcript
+
+```go
+func (ctx *Context) Transcript() transcripts.Transcript
+```
+
+Returns the session transcript for Fiat-Shamir challenges and domain separation.
+
+**Location**: pkg/mpc/session/context.go:133
+
+#### AllPartiesOrdered
+
+```go
+func (ctx *Context) AllPartiesOrdered() iter.Seq[sharing.ID]
+```
+
+Iterates all parties in sorted quorum order. Useful for deterministic protocol execution.
+
+**Location**: pkg/mpc/session/context.go:109
+
+**Example:**
+```go
+for id := range ctx.AllPartiesOrdered() {
+    fmt.Printf("Party %d\n", id)
+}
+```
+
+#### OtherPartiesOrdered
+
+```go
+func (ctx *Context) OtherPartiesOrdered() iter.Seq[sharing.ID]
+```
+
+Iterates other parties (excluding self) in sorted quorum order.
+
+**Location**: pkg/mpc/session/context.go:114
+
+#### SubContext
+
+```go
+func (ctx *Context) SubContext(subQuorum network.Quorum) (*Context, error)
+```
+
+Derives a new context for a subset quorum that includes this participant. This is used when a subprotocol needs to run with fewer parties.
+
+**Parameters:**
+- `subQuorum` - Subset of the current quorum (must include this participant)
+
+**Returns:**
+- New context with updated quorum and re-keyed pairwise seeds
+- Error if subQuorum is not a valid subset or doesn't include this party
+
+**Location**: pkg/mpc/session/context.go:138
+
+**Example:**
+```go
+// Create a 3-party subcontext from a 5-party session
+subQuorum := hashset.NewComparable(id1, id2, id3).Freeze()
+subCtx, err := ctx.SubContext(subQuorum)
+if err != nil {
+    return err
+}
+```
+
+---
+
+## Session Setup Protocol
+
+### Participant
+
+```go
+type Participant struct {
+    // contains filtered or unexported fields
+}
+```
+
+Runs the session seed setup protocol to establish a shared context.
+
+### NewParticipant
+
+```go
+func NewParticipant(
+    id sharing.ID,
+    quorum network.Quorum,
+    prng io.Reader,
+) (*Participant, error)
+```
+
+Creates a participant bound to a quorum and PRNG.
+
+**Parameters:**
+- `id` - This party's sharing ID (must be in quorum)
+- `quorum` - All parties participating in the session (size ≥ 2)
+- `prng` - Cryptographic random number generator
+
+**Location**: pkg/mpc/session/participant.go:34
+
+### Protocol Rounds
+
+The session setup protocol consists of four rounds:
+
+#### Round1
+
+```go
+func (p *Participant) Round1() (*Round1Broadcast, error)
+```
+
+Samples and broadcasts the participant's commitment key.
+
+**Returns:**
+- Broadcast message containing the commitment key
+
+**Location**: pkg/mpc/session/participant.go:74
+
+#### Round2
+
+```go
+func (p *Participant) Round2(
+    inB network.RoundMessages[*Round1Broadcast],
+) (network.OutgoingUnicasts[*Round2P2P], error)
+```
+
+Collects commitment keys from all parties and sends commitment messages to peers.
+
+**Parameters:**
+- `inB` - Broadcast messages from Round 1 containing all parties' commitment keys
+
+**Returns:**
+- Unicast messages containing commitments to pairwise contributions
+
+**Location**: pkg/mpc/session/participant.go:92
+
+#### Round3
+
+```go
+func (p *Participant) Round3(
+    inU network.RoundMessages[*Round2P2P],
+) (network.OutgoingUnicasts[*Round3P2P], error)
+```
+
+Receives peers' commitments and opens our contributions to them.
+
+**Parameters:**
+- `inU` - Unicast messages from Round 2 containing commitments
+
+**Returns:**
+- Unicast messages containing openings (contributions and witnesses)
+
+**Location**: pkg/mpc/session/participant.go:157
+
+#### Round4
+
+```go
+func (p *Participant) Round4(
+    uIn network.RoundMessages[*Round3P2P],
+) (*Context, error)
+```
+
+Verifies openings and derives the session context.
+
+**Parameters:**
+- `uIn` - Unicast messages from Round 3 containing contribution openings
+
+**Returns:**
+- Fully initialized session context
+- Error if any commitment verification fails
+
+**Location**: pkg/mpc/session/participant.go:198
+
+---
+
+## Runner Interface
+
+### NewSessionRunner
+
+```go
+func NewSessionRunner(
+    id sharing.ID,
+    quorum ds.Set[sharing.ID],
+    prng io.Reader,
+) (network.Runner[*Context], error)
+```
+
+Creates a new session setup runner that orchestrates the four-round protocol.
+
+**Parameters:**
+- `id` - This party's sharing ID
+- `quorum` - Set of all participants
+- `prng` - Cryptographic random number generator
+
+**Returns:**
+- Runner that can be executed with a network router
+
+**Location**: pkg/mpc/session/runner.go:26
+
+**Example:**
+```go
+import (
+    "crypto/rand"
+    "github.com/bronlabs/bron-crypto/pkg/mpc/session"
+    "github.com/bronlabs/bron-crypto/pkg/base/datastructures/hashset"
+)
+
+quorum := hashset.NewComparable(sharing.ID(1), sharing.ID(2), sharing.ID(3)).Freeze()
+runner, err := session.NewSessionRunner(sharing.ID(1), quorum, rand.Reader)
+if err != nil {
+    return err
+}
+
+// Execute with a network router
+ctx, err := runner.Run(router)
+if err != nil {
+    return err
+}
+
+fmt.Printf("Session ID: %x\n", ctx.SessionID())
+```
+
+---
+
+## Utility Functions
+
+### SampleZeroShare
+
+```go
+func SampleZeroShare[GE algebra.GroupElement[GE]](
+    ctx *Context,
+    g algebra.FiniteGroup[GE],
+) (*additive.Share[GE], error)
+```
+
+Derives an additive share that sums to the group identity across the quorum. This uses the pairwise seeds in the context to generate correlated randomness that cancels out when summed.
+
+**Parameters:**
+- `ctx` - Session context with pairwise seeds
+- `g` - Group structure for the share values
+
+**Returns:**
+- Additive share where ∑ shares = identity
+- Error if randomness generation fails
+
+**Location**: pkg/mpc/session/context.go:194
+
+**Use Case:**
+Zero-shares are fundamental building blocks for many MPC protocols, including:
+- Share refresh (add a zero-sharing to existing shares)
+- Beaver triple generation
+- Masking values for secure computation
+
+**Example:**
+```go
+import "github.com/bronlabs/bron-crypto/pkg/base/algebra/prime_field/fp127"
+
+field := fp127.NewField()
+zeroShare, err := session.SampleZeroShare(ctx, field)
+if err != nil {
+    return err
+}
+
+// When all parties sum their zero-shares:
+// party1.share + party2.share + party3.share = 0
+```
+
+---
+
+## Protocol Flow
+
+The session setup protocol follows this flow:
+
+1. **Round 1**: Each party samples and broadcasts a commitment key
+2. **Round 2**: Parties derive a common seed from all keys, then send commitments to pairwise contributions
+3. **Round 3**: Parties open their contributions with decommitment witnesses
+4. **Round 4**: Parties verify all openings and derive:
+   - Session ID (SID) from common seed
+   - Pairwise SHAKE PRNGs for correlated randomness
+   - Fiat-Shamir transcript for future use
+
+**Security Properties:**
+- Session ID is unpredictable if at least one party is honest
+- Pairwise seeds provide bilateral privacy (only two parties know each seed)
+- Transcript binding prevents cross-protocol attacks
+
+---
+
+## See Also
+
+- [Secret Sharing](/api/mpc/sharing) - Share types used with sessions
+- [Share Refresh](/api/mpc/refresh) - Uses session context for proactive security
+- [Share Recovery](/api/mpc/recovery) - Recovers shares using session context

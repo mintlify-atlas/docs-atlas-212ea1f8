@@ -1,0 +1,482 @@
+---
+title: Signature Schemes
+description: Digital signature schemes including ECDSA, BLS, and Schnorr-like signatures
+---
+
+Bron Crypto provides production-ready implementations of modern digital signature schemes with support for threshold signatures, key derivation, and aggregate signatures.
+
+## Overview
+
+Digital signatures provide authentication, integrity, and non-repudiation. All signature schemes implement a common interface for interoperability.
+
+## Core Interfaces
+
+### Scheme Interface
+
+All signature schemes implement the `Scheme` interface:
+
+```go pkg/signatures/signatures.go
+type Scheme[
+    SK PrivateKey[SK], PK PublicKey[PK], M Message, S Signature[S],
+    KG KeyGenerator[SK, PK], SG Signer[M, S], VF Verifier[PK, M, S],
+] interface {
+    Name() Name
+    Keygen(...KeyGeneratorOption[KG, SK, PK]) (KG, error)
+    Signer(SK, ...SignerOption[SG, M, S]) (SG, error)
+    Verifier(...VerifierOption[VF, PK, M, S]) (VF, error)
+}
+```
+
+### Key Generator
+
+```go pkg/signatures/signatures.go
+type KeyGenerator[SK PrivateKey[SK], PK PublicKey[PK]] interface {
+    Generate(prng io.Reader) (SK, PK, error)
+}
+
+type ExtendedKeyGenerator[SK PrivateKey[SK], PK PublicKey[PK]] interface {
+    KeyGenerator[SK, PK]
+    GenerateWithSeed(ikm []byte) (SK, PK, error)
+}
+```
+
+### Signer
+
+```go pkg/signatures/signatures.go
+type Signer[M Message, S Signature[S]] interface {
+    Sign(message M) (S, error)
+}
+
+type BatchSigner[M Message, S Signature[S]] interface {
+    Signer[M, S]
+    BatchSign(...M) ([]S, error)
+}
+```
+
+### Verifier
+
+```go pkg/signatures/signatures.go
+type Verifier[PK PublicKey[PK], M Message, S Signature[S]] interface {
+    Verify(S, PK, M) error
+}
+
+type BatchVerifier[PK PublicKey[PK], M Message, S Signature[S]] interface {
+    Verifier[PK, M, S]
+    BatchVerify([]S, []PK, []M) error
+}
+```
+
+## ECDSA
+
+Elliptic Curve Digital Signature Algorithm is the most widely deployed signature scheme, used in Bitcoin, Ethereum, TLS, and many other systems.
+
+### Creating an ECDSA Scheme
+
+```go pkg/signatures/ecdsa/ecdsa.go
+import (
+    "crypto/rand"
+    "crypto/sha256"
+    "github.com/bronlabs/bron-crypto/pkg/signatures/ecdsa"
+    "github.com/bronlabs/bron-crypto/pkg/base/curves/k256"
+)
+
+// Create scheme with secp256k1 curve
+curve := k256.NewCurve()
+suite, err := ecdsa.NewSuite(curve, sha256.New)
+if err != nil {
+    return err
+}
+
+scheme, err := ecdsa.NewScheme(suite)
+if err != nil {
+    return err
+}
+```
+
+### Key Generation
+
+```go
+// Generate a key pair
+keygen, err := scheme.Keygen()
+if err != nil {
+    return err
+}
+
+privateKey, publicKey, err := keygen.Generate(rand.Reader)
+if err != nil {
+    return err
+}
+```
+
+### Signing
+
+```go
+// Create a signer
+signer, err := scheme.Signer(privateKey)
+if err != nil {
+    return err
+}
+
+// Sign a message
+message := []byte("Hello, world!")
+signature, err := signer.Sign(message)
+if err != nil {
+    return err
+}
+```
+
+### Verification
+
+```go
+// Create a verifier
+verifier, err := scheme.Verifier()
+if err != nil {
+    return err
+}
+
+// Verify the signature
+err = verifier.Verify(signature, publicKey, message)
+if err != nil {
+    // Verification failed
+    return err
+}
+```
+
+### Public Key Recovery
+
+ECDSA supports recovering the public key from a signature (used in Bitcoin and Ethereum):
+
+```go pkg/signatures/ecdsa/ecdsa.go
+// Compute recovery ID when signing
+recoveryID, err := ecdsa.ComputeRecoveryID(/* nonce point R */)
+if err != nil {
+    return err
+}
+
+// Store recovery ID with signature
+signature.SetRecoveryID(recoveryID)
+
+// Later: recover public key from signature
+recoveredPK, err := ecdsa.RecoverPublicKey(suite, signature, message)
+if err != nil {
+    return err
+}
+
+// Verify it matches
+if !recoveredPK.Equal(publicKey) {
+    return errors.New("recovery failed")
+}
+```
+
+### Deterministic ECDSA (RFC 6979)
+
+For reproducible signatures without requiring randomness:
+
+```go
+// Deterministic signing (nonce derived from message and key)
+signer, err := scheme.Signer(
+    privateKey,
+    ecdsa.WithDeterministicNonce(),
+)
+
+signature, err := signer.Sign(message)
+// Same message + key always produces same signature
+```
+
+## BLS Signatures
+
+Boneh-Lynn-Shacham (BLS) signatures support efficient aggregation, making them ideal for consensus protocols and multi-signature schemes.
+
+### Creating a BLS Scheme
+
+```go pkg/signatures/bls/bls.go
+import (
+    "github.com/bronlabs/bron-crypto/pkg/signatures/bls"
+    "github.com/bronlabs/bron-crypto/pkg/base/curves/pairable/bls12381"
+)
+
+// Create curve family
+family := bls12381.NewFamily()
+
+// Create scheme with short public keys (PK in G1, signatures in G2)
+scheme, err := bls.NewShortKeyScheme(
+    family,
+    bls.MessageAugmentation, // Rogue key prevention
+)
+if err != nil {
+    return err
+}
+
+// Alternative: long public keys (PK in G2, signatures in G1)
+longKeyScheme, err := bls.NewLongKeyScheme(
+    family,
+    bls.MessageAugmentation,
+)
+```
+
+### Rogue Key Prevention
+
+BLS supports three rogue key attack prevention algorithms:
+
+```go
+// 1. Basic: Requires distinct messages in aggregation
+scheme, _ := bls.NewShortKeyScheme(family, bls.Basic)
+
+// 2. Message Augmentation: Prepends public key to message (recommended)
+scheme, _ := bls.NewShortKeyScheme(family, bls.MessageAugmentation)
+
+// 3. Proof of Possession: Requires PoP for each public key
+scheme, _ := bls.NewShortKeyScheme(family, bls.POP)
+```
+
+### Signing and Verification
+
+```go
+// Generate keys
+keygen, _ := scheme.Keygen()
+privateKey, publicKey, _ := keygen.Generate(rand.Reader)
+
+// Sign
+signer, _ := scheme.Signer(privateKey)
+message := []byte("message")
+signature, _ := signer.Sign(message)
+
+// Verify
+verifier, _ := scheme.Verifier()
+err := verifier.Verify(signature, publicKey, message)
+```
+
+### Signature Aggregation
+
+BLS signatures can be aggregated into a single signature:
+
+```go
+// Sign the same message with multiple keys
+sig1, _ := signer1.Sign(message)
+sig2, _ := signer2.Sign(message)
+sig3, _ := signer3.Sign(message)
+
+// Aggregate signatures
+aggregateSignature, err := scheme.AggregateSignatures(sig1, sig2, sig3)
+if err != nil {
+    return err
+}
+
+// Verify aggregate (requires all public keys)
+verifier, _ := scheme.Verifier()
+err = verifier.AggregateVerify(
+    aggregateSignature,
+    []PublicKey{pk1, pk2, pk3},
+    []Message{message, message, message},
+)
+```
+
+### Batch Verification
+
+Verify multiple signatures efficiently:
+
+```go
+signatures := []Signature{sig1, sig2, sig3}
+publicKeys := []PublicKey{pk1, pk2, pk3}
+messages := []Message{msg1, msg2, msg3}
+
+verifier, _ := scheme.Verifier()
+err := verifier.BatchVerify(signatures, publicKeys, messages)
+```
+
+## Schnorr-like Signatures
+
+Schnorr signatures are simple, provably secure, and support multi-signatures naturally.
+
+### Vanilla Schnorr
+
+```go
+import (
+    "crypto/sha256"
+    "github.com/bronlabs/bron-crypto/pkg/signatures/schnorrlike/schnorr"
+    "github.com/bronlabs/bron-crypto/pkg/base/curves/k256"
+)
+
+// Create Schnorr scheme
+group := k256.NewCurve()
+scheme, err := schnorr.NewScheme(
+    group,
+    sha256.New,
+    false, // responseOperatorIsNegative
+    false, // challengeElementsAreLittleEndian
+    nil,   // shouldNegateNonce
+    rand.Reader,
+)
+
+// Use like ECDSA
+keygen, _ := scheme.Keygen()
+privateKey, publicKey, _ := keygen.Generate(rand.Reader)
+
+signer, _ := scheme.Signer(privateKey)
+signature, _ := signer.Sign(message)
+
+verifier, _ := scheme.Verifier()
+err = verifier.Verify(signature, publicKey, message)
+```
+
+### BIP-340 (Bitcoin Schnorr)
+
+```go
+import "github.com/bronlabs/bron-crypto/pkg/signatures/schnorrlike/bip340"
+
+// BIP-340 compliant Schnorr for Bitcoin
+scheme, err := bip340.NewScheme(rand.Reader)
+if err != nil {
+    return err
+}
+
+// BIP-340 enforces:
+// - Even y-coordinate for public keys
+// - 32-byte x-only public keys
+// - Specific challenge computation
+keygen, _ := scheme.Keygen()
+privateKey, publicKey, _ := keygen.Generate(rand.Reader)
+
+// Sign and verify
+signer, _ := scheme.Signer(privateKey)
+signature, _ := signer.Sign(message)
+
+verifier, _ := scheme.Verifier()
+err = verifier.Verify(signature, publicKey, message)
+```
+
+### Mina Schnorr
+
+Optimized for the Mina blockchain:
+
+```go
+import "github.com/bronlabs/bron-crypto/pkg/signatures/schnorrlike/mina"
+
+// Mina-compatible Schnorr signatures
+scheme, err := mina.NewScheme(rand.Reader)
+if err != nil {
+    return err
+}
+
+// Uses Pasta curves and Poseidon hash
+keygen, _ := scheme.Keygen()
+privateKey, publicKey, _ := keygen.Generate(rand.Reader)
+```
+
+## BIP-32 Key Derivation
+
+Derive child keys from parent keys for hierarchical deterministic (HD) wallets:
+
+```go pkg/signatures/bip32.go
+import "github.com/bronlabs/bron-crypto/pkg/signatures"
+
+// Derive a child key (non-hardened)
+chainCode := []byte{/* 32-byte chain code */}
+childIndex := uint32(0) // 0 to 2^31-1 for non-hardened
+
+shift, childChainCode, err := signatures.DeriveChildKeys(
+    publicKey,
+    chainCode,
+    childIndex,
+)
+if err != nil {
+    return err
+}
+
+// Compute child public key: childPK = parentPK + shift·G
+childPublicKey := publicKey.Value().Add(
+    curve.ScalarBaseMul(shift),
+)
+
+// For private keys: childSK = parentSK + shift (mod n)
+childPrivateKey := privateKey.Value().Add(shift)
+```
+
+**Key Derivation Notes:**
+- Supports non-hardened derivation only (indices 0 to 2^31-1)
+- For secp256k1: Uses BIP-32 standard with HMAC-SHA512
+- For other curves: Uses Blake2b-based derivation
+- Hardened derivation requires the private key and is not supported in this interface
+
+## Aggregatable Signatures
+
+For schemes supporting signature aggregation:
+
+```go pkg/signatures/signatures.go
+type AggregatableScheme[
+    SK PrivateKey[SK], PK AggregatablePublicKey[PK], M Message, S IncrementallyAggregatableSignature[S],
+    KG KeyGenerator[SK, PK], SG Signer[M, S], VF AggregateVerifier[PK, M, S, AG], AG Signature[AG],
+] interface {
+    Scheme[SK, PK, M, S, KG, SG, VF]
+    AggregateSignatures(...S) (AG, error)
+}
+```
+
+Currently implemented by BLS signatures.
+
+## Signature Scheme Comparison
+
+| Scheme | Key Size | Sig Size | Security Basis | Aggregation | Standard |
+|--------|----------|----------|----------------|-------------|----------|
+| ECDSA | 32-33 B | 64-65 B | ECDLP | No | FIPS 186-5, SEC1 |
+| BLS (short) | 48 B | 96 B | Pairing | Yes | Draft CFRG |
+| BLS (long) | 96 B | 48 B | Pairing | Yes | Draft CFRG |
+| Schnorr | 32-33 B | 64 B | DLP | Multi-sig | Academic |
+| BIP-340 | 32 B | 64 B | DLP | Multi-sig | BIP-340 |
+
+## Security Considerations
+
+### ECDSA
+- **Nonce reuse**: Reusing nonce `k` for different messages leaks the private key
+- **Deterministic nonces**: Use RFC 6979 to eliminate randomness requirements
+- **Low-S normalization**: Apply BIP-62 malleability fix for Bitcoin compatibility
+- **Hash truncation**: Be aware of hash-to-scalar conversion for non-byte-aligned curves
+
+### BLS
+- **Rogue key attacks**: Always use a rogue key prevention mechanism
+- **Message domain**: Use distinct domain separation for different applications
+- **Pairing security**: Requires BLS12-381 or equivalent (128-bit security)
+- **Verification cost**: Pairing operations are more expensive than ECDSA verification
+
+### Schnorr
+- **Nonce generation**: Must use unpredictable nonces (use deterministic generation)
+- **Challenge computation**: Follow the exact specification for the variant
+- **Multi-signatures**: Requires additional rounds for MuSig-style multi-signatures
+- **Standardization**: BIP-340 is standardized; other variants may not be
+
+## Best Practices
+
+1. **Randomness**:
+   - Always use cryptographically secure random number generators
+   - Consider deterministic nonces (RFC 6979) for ECDSA
+   - Never reuse nonces across different messages
+
+2. **Key Management**:
+   - Protect private keys with appropriate key management systems
+   - Use BIP-32 derivation for hierarchical key management
+   - Implement key rotation policies
+
+3. **Domain Separation**:
+   - Use different domain separation tags for different applications
+   - Prevents cross-protocol attacks
+
+4. **Verification**:
+   - Always verify signatures before trusting them
+   - Use batch verification when verifying multiple signatures
+   - Check public key validity before verification
+
+5. **Aggregation** (BLS):
+   - Use Message Augmentation or Proof of Possession
+   - Validate all public keys in the aggregate
+   - Ensure messages are distinct when using Basic mode
+
+6. **Implementation**:
+   - Use constant-time operations to prevent timing attacks
+   - Validate all inputs (public keys, signatures, messages)
+   - Handle errors properly (don't leak information through error messages)
+
+## Related
+
+- [Zero-Knowledge Proofs](/primitives/proofs) - Schnorr signatures are sigma protocols
+- [Commitment Schemes](/primitives/commitments) - Used in threshold signature protocols
+- [Encryption Schemes](/primitives/encryption) - For encrypting signed messages

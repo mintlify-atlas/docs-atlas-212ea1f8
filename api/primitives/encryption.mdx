@@ -1,0 +1,392 @@
+---
+title: Encryption
+description: Encryption scheme interfaces and implementations
+---
+
+The encryption package provides public-key encryption schemes with support for both standard and homomorphic encryption.
+
+## Core Interfaces
+
+### Scheme
+
+The main encryption scheme interface providing key generation, encryption, and decryption.
+
+```go
+type Scheme[
+    SK PrivateKey[SK], PK PublicKey[PK], M Plaintext, C Ciphertext[C], N Nonce,
+    KG KeyGenerator[SK, PK], ENC Encrypter[PK, M, C, N], DEC Decrypter[M, C],
+] interface
+```
+
+<ParamField path="SK" type="PrivateKey[SK]">
+  Private key type
+</ParamField>
+
+<ParamField path="PK" type="PublicKey[PK]">
+  Public key type
+</ParamField>
+
+<ParamField path="M" type="Plaintext">
+  Plaintext message type
+</ParamField>
+
+<ParamField path="C" type="Ciphertext[C]">
+  Ciphertext type
+</ParamField>
+
+<ParamField path="N" type="Nonce">
+  Nonce or randomness type
+</ParamField>
+
+#### Methods
+
+**Name() Name**
+
+Returns the encryption scheme identifier.
+
+**Keygen(...KeyGeneratorOption[KG, SK, PK]) (KG, error)**
+
+Creates a key generator with the given options.
+
+**Encrypter(...EncrypterOption[ENC, PK, M, C, N]) (ENC, error)**
+
+Creates an encrypter with the given options.
+
+**Decrypter(SK, ...DecrypterOption[DEC, M, C]) (DEC, error)**
+
+Creates a decrypter for the given private key with options.
+
+### KeyGenerator
+
+Generates encryption key pairs.
+
+```go
+type KeyGenerator[SK PrivateKey[SK], PK PublicKey[PK]] interface
+```
+
+**Generate(prng io.Reader) (SK, PK, error)**
+
+Generates a fresh key pair using the provided random source.
+
+<ParamField path="prng" type="io.Reader">
+  Cryptographically secure random number generator
+</ParamField>
+
+<ResponseField name="privateKey" type="SK">
+  The generated private key
+</ResponseField>
+
+<ResponseField name="publicKey" type="PK">
+  The corresponding public key
+</ResponseField>
+
+#### ExtendedKeyGenerator
+
+Supports deterministic key generation from seed material.
+
+```go
+type ExtendedKeyGenerator[SK PrivateKey[SK], PK PublicKey[PK]] interface
+```
+
+**GenerateWithSeed(ikm []byte) (SK, PK, error)**
+
+Deterministically generates a key pair from input keying material.
+
+<ParamField path="ikm" type="[]byte">
+  Input keying material (seed)
+</ParamField>
+
+### Encrypter
+
+Encrypts plaintext messages to public keys.
+
+```go
+type Encrypter[PK PublicKey[PK], M Plaintext, C Ciphertext[C], X any] interface
+```
+
+**Encrypt(plaintext M, receiver PK, prng io.Reader) (ciphertext C, nonceOrCapsuleEtc X, err error)**
+
+Encrypts a plaintext message to a receiver's public key.
+
+<ParamField path="plaintext" type="M">
+  The message to encrypt
+</ParamField>
+
+<ParamField path="receiver" type="PK">
+  The recipient's public key
+</ParamField>
+
+<ParamField path="prng" type="io.Reader">
+  Random source for encryption randomness
+</ParamField>
+
+<ResponseField name="ciphertext" type="C">
+  The encrypted message
+</ResponseField>
+
+<ResponseField name="nonceOrCapsuleEtc" type="X">
+  Additional encryption metadata (nonce, capsule, etc.)
+</ResponseField>
+
+#### LinearlyRandomisedEncrypter
+
+Supports encryption with caller-provided nonce.
+
+```go
+type LinearlyRandomisedEncrypter[PK, M, C, N] interface
+```
+
+**EncryptWithNonce(plaintext M, receiver PK, nonce N) (ciphertext C, err error)**
+
+Encrypts using a specific nonce value.
+
+### SelfEncrypter
+
+Encrypts messages to one's own public key (optimized with private key).
+
+```go
+type SelfEncrypter[SK PrivateKey[SK], M Plaintext, C Ciphertext[C], X any] interface
+```
+
+**PrivateKey() SK**
+
+Returns the private key used for self-encryption.
+
+**SelfEncrypt(plaintext M, prng io.Reader) (ciphertext C, nonceOrCapsuleEtc X, err error)**
+
+Encrypts a message to oneself using CRT optimizations.
+
+### Decrypter
+
+Decrypts ciphertexts using a private key.
+
+```go
+type Decrypter[M Plaintext, C Ciphertext[C]] interface
+```
+
+**Decrypt(ciphertext C) (plaintext M, err error)**
+
+Decrypts a ciphertext to recover the plaintext.
+
+<ParamField path="ciphertext" type="C">
+  The ciphertext to decrypt
+</ParamField>
+
+<ResponseField name="plaintext" type="M">
+  The recovered plaintext message
+</ResponseField>
+
+## Homomorphic Encryption
+
+### ReRandomisableCiphertext
+
+Ciphertexts that can be re-randomised to produce unlinkable ciphertexts of the same plaintext.
+
+```go
+type ReRandomisableCiphertext[C Ciphertext[C], N Nonce, PK PublicKey[PK]] interface
+```
+
+**ReRandomise(PK, io.Reader) (C, N, error)**
+
+Re-randomises the ciphertext with fresh randomness.
+
+**ReRandomiseWithNonce(PK, N) (C, error)**
+
+Re-randomises using a specific nonce.
+
+### HomomorphicCiphertext
+
+Ciphertexts supporting homomorphic operations.
+
+```go
+type HomomorphicCiphertext[C Ciphertext[C], CV algebra.MonoidElement[CV], S algebra.NatLike[S]] interface
+```
+
+Supports:
+- Addition of ciphertexts (homomorphic to plaintext addition)
+- Scalar multiplication (homomorphic to plaintext multiplication)
+
+### ShiftTypeCiphertext
+
+Homomorphic ciphertexts with shift/translation support.
+
+```go
+type ShiftTypeCiphertext[C, CV, M, PK, N, S] interface
+```
+
+**Shift(PK, M) (C, error)**
+
+Shifts (adds) a plaintext value to an encrypted value without decryption.
+
+### HomomorphicScheme
+
+Encryption scheme supporting homomorphic operations.
+
+```go
+type HomomorphicScheme[
+    SK PrivateKey[SK], PK PublicKey[PK],
+    M HomomorphicPlaintext[M, MV], MV algebra.SemiGroupElement[MV],
+    C HomomorphicCiphertext[C, CV, S], CV algebra.MonoidElement[CV],
+    N Nonce, NV algebra.SemiGroupElement[NV],
+    KG KeyGenerator[SK, PK], ENC Encrypter[PK, M, C, N], DEC Decrypter[M, C], S algebra.NatLike[S],
+] Scheme[SK, PK, M, C, N, KG, ENC, DEC]
+```
+
+### GroupHomomorphicScheme
+
+Homomorphic encryption with full group structure (supports subtraction).
+
+```go
+type GroupHomomorphicScheme[...] HomomorphicScheme[...]
+```
+
+## Implementations
+
+### Paillier Encryption
+
+Location: `pkg/encryption/paillier/`
+
+Partially homomorphic encryption supporting addition of encrypted values.
+
+```go
+const Name encryption.Name = "paillier"
+const MinKeyLen = 2048  // Minimum key length in bits
+```
+
+**NewScheme() *Scheme**
+
+Creates a new Paillier encryption scheme instance.
+
+#### Methods
+
+**Keygen(opts ...KeyGeneratorOption) (*KeyGenerator, error)**
+
+Creates a key generator (default: 2048-bit keys).
+
+**Encrypter(opts ...EncrypterOption) (*Encrypter, error)**
+
+Creates an encrypter for the scheme.
+
+**SelfEncrypter(sk *PrivateKey, opts ...SelfEncrypterOption) (*SelfEncrypter, error)**
+
+Creates a self-encrypter with CRT optimizations.
+
+**Decrypter(sk *PrivateKey, opts ...DecrypterOption) (*Decrypter, error)**
+
+Creates a decrypter for the given private key.
+
+Paillier encryption properties:
+- **Additive homomorphism**: Enc(m1) * Enc(m2) = Enc(m1 + m2)
+- **Scalar multiplication**: Enc(m)^k = Enc(k * m)
+- **Re-randomizable**: Ciphertexts can be re-randomized
+- **Semantically secure**: IND-CPA secure under DCRA
+
+### HPKE (Hybrid Public Key Encryption)
+
+Location: `pkg/encryption/hpke/`
+
+RFC 9180 compliant hybrid encryption combining KEM and AEAD.
+
+```go
+const Name encryption.Name = "HPKE"
+```
+
+**NewScheme[P, B, S](curve curves.Curve[P, B, S], cipherSuite *CipherSuite) (*Scheme[P, B, S], error)**
+
+Creates an HPKE scheme for the given curve and cipher suite.
+
+<ParamField path="curve" type="curves.Curve[P, B, S]">
+  Elliptic curve for DHKEM (P-256 or X25519)
+</ParamField>
+
+<ParamField path="cipherSuite" type="*CipherSuite">
+  KEM, KDF, and AEAD algorithm configuration
+</ParamField>
+
+#### Supported Modes
+
+<ParamField path="Base" type="ModeID = 0x00">
+  No sender authentication
+</ParamField>
+
+<ParamField path="PSk" type="ModeID = 0x01">
+  Pre-shared key authentication
+</ParamField>
+
+<ParamField path="Auth" type="ModeID = 0x02">
+  Asymmetric key authentication
+</ParamField>
+
+<ParamField path="AuthPSk" type="ModeID = 0x03">
+  Combined PSK and asymmetric authentication
+</ParamField>
+
+#### Cipher Suites
+
+**NewCipherSuite(kemID KEMID, kdfID KDFID, aeadID AEADID) (*CipherSuite, error)**
+
+Creates a cipher suite from algorithm identifiers.
+
+**Supported KEMs:**
+- `DHKEM_P256_HKDF_SHA256` (0x0010)
+- `DHKEM_X25519_HKDF_SHA256` (0x0020)
+
+**Supported KDFs:**
+- `KDF_HKDF_SHA256` (0x0001)
+- `KDF_HKDF_SHA512` (0x0003)
+
+**Supported AEADs:**
+- `AEAD_AES_128_GCM` (0x0001)
+- `AEAD_AES_256_GCM` (0x0002)
+- `AEAD_CHACHA_20_POLY_1305` (0x0003)
+- `AEAD_EXPORT_ONLY` (0xFFFF)
+
+#### Methods
+
+**Keygen(opts ...KeyGeneratorOption[P, B, S]) (*KeyGenerator[P, B, S], error)**
+
+Creates a key generator following RFC 9180 DeriveKeyPair.
+
+**Encrypter(opts ...EncrypterOption[...]) (*Encrypter[P, B, S], error)**
+
+Creates an HPKE encrypter with configurable mode and parameters.
+
+**Decrypter(receiverPrivateKey *PrivateKey[S], opts ...DecrypterOption[...]) (*Decrypter[P, B, S], error)**
+
+Creates an HPKE decrypter requiring the receiver's private key and sender's capsule.
+
+**KEM(opts ...KEMOption[...]) (*KEM[P, B, S], error)**
+
+Returns a key encapsulation mechanism for manual shared secret establishment.
+
+**DEM(receiverPrivateKey *PrivateKey[S], opts ...DEMOption[...]) (*DEM[P, B, S], error)**
+
+Returns a data encapsulation mechanism for decapsulation.
+
+HPKE properties:
+- **IND-CCA2 secure**: Provides authenticated encryption
+- **Forward secure**: Ephemeral keys prevent retrospective decryption
+- **Multiple modes**: Supports unauthenticated and authenticated encryption
+- **Standards compliant**: RFC 9180 implementation
+
+## Type Aliases
+
+```go
+type Name string                     // Scheme identifier
+type PrivateKey[SK any] base.Equatable[SK]
+type PublicKey[PK any] interface {
+    base.Clonable[PK]
+    base.Hashable[PK]
+}
+type Plaintext any
+type Ciphertext[C any] base.Equatable[C]
+type Nonce any
+```
+
+## Functional Options
+
+```go
+type KeyGeneratorOption[KG, SK, PK] = func(KG) error
+type EncrypterOption[ENC, PK, M, C, X] = func(ENC) error
+type DecrypterOption[DEC, M, C] = func(DEC) error
+```

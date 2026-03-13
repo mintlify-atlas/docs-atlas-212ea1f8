@@ -1,0 +1,349 @@
+---
+title: "Threshold ECDSA"
+description: "API reference for threshold ECDSA signatures (DKLs23 and Lindell17)"
+---
+
+## Overview
+
+The `tecdsa` package provides threshold ECDSA signature implementations with two protocol variants:
+
+- **DKLs23**: Modern protocol with three signing variants (standard, BeaverBoot, SoftSpoken)
+- **Lindell17**: Classic 2-party threshold ECDSA protocol
+
+**Package Import**: `github.com/bronlabs/bron-crypto/pkg/mpc/tsig/tecdsa`
+
+## Common Types
+
+### Shard
+
+Holds a threshold ECDSA key share.
+
+```go
+type Shard[P curves.Point[P, B, S], B algebra.PrimeFieldElement[B], S algebra.PrimeFieldElement[S]] struct {
+    tsig.BaseShard[P, S]
+    // private fields
+}
+```
+
+#### Methods
+
+<ParamField path="PublicKey()" type="*ecdsa.PublicKey[P, B, S]">
+  Returns the threshold public key.
+</ParamField>
+
+<ParamField path="PublicKeyMaterial()" type="*PublicMaterial[P, B, S]">
+  Returns the public key material.
+</ParamField>
+
+<ParamField path="Share()" type="*feldman.Share[S]">
+  Returns the party's secret share.
+</ParamField>
+
+<ParamField path="Equal(other tsig.Shard)" type="bool">
+  Returns true if this shard equals another.
+</ParamField>
+
+### NewShard
+
+```go
+func NewShard[P curves.Point[P, B, S], B algebra.PrimeFieldElement[B], S algebra.PrimeFieldElement[S]](
+    share *feldman.Share[S],
+    fv feldman.VerificationVector[P, S],
+    accessStructure *threshold.Threshold,
+) (*Shard[P, B, S], error)
+```
+
+Creates a new threshold ECDSA shard.
+
+<ParamField path="share" type="*feldman.Share[S]" required>
+  The party's Feldman share.
+</ParamField>
+
+<ParamField path="fv" type="feldman.VerificationVector[P, S]" required>
+  The Feldman verification vector.
+</ParamField>
+
+<ParamField path="accessStructure" type="*threshold.Threshold" required>
+  The threshold access structure.
+</ParamField>
+
+### PublicMaterial
+
+Holds public key material for threshold ECDSA.
+
+```go
+type PublicMaterial[P curves.Point[P, B, S], B algebra.PrimeFieldElement[B], S algebra.PrimeFieldElement[S]] struct {
+    tsig.BasePublicMaterial[P, S]
+    // private fields
+}
+```
+
+<ParamField path="PublicKey()" type="*ecdsa.PublicKey[P, B, S]">
+  Returns the threshold public key.
+</ParamField>
+
+## DKLs23 Protocol
+
+**Package Import**: `github.com/bronlabs/bron-crypto/pkg/mpc/tsig/tecdsa/dkls23`
+
+**Reference**: [DKLs23 Paper](https://eprint.iacr.org/2023/765)
+
+DKLs23 is a state-of-the-art threshold ECDSA protocol supporting arbitrary thresholds (t-of-n).
+
+### Shard (DKLs23)
+
+```go
+type Shard[P curves.Point[P, B, S], B algebra.PrimeFieldElement[B], S algebra.PrimeFieldElement[S]] struct {
+    *tecdsa.Shard[P, B, S]
+    AuxiliaryInfo
+}
+```
+
+Extends the base tECDSA shard with auxiliary information (OT seeds).
+
+<ParamField path="OTSenderSeeds()" type="ds.Map[sharing.ID, *vsot.SenderOutput]">
+  Returns the OT sender seeds for signing.
+</ParamField>
+
+<ParamField path="OTReceiverSeeds()" type="ds.Map[sharing.ID, *vsot.ReceiverOutput]">
+  Returns the OT receiver seeds for signing.
+</ParamField>
+
+### NewShard (DKLs23)
+
+```go
+func NewShard[P curves.Point[P, B, S], B algebra.PrimeFieldElement[B], S algebra.PrimeFieldElement[S]](
+    baseShard *tecdsa.Shard[P, B, S],
+    auxInfo *AuxiliaryInfo,
+) (*Shard[P, B, S], error)
+```
+
+Creates a DKLs23 shard from a base shard and auxiliary information.
+
+<ParamField path="baseShard" type="*tecdsa.Shard[P, B, S]" required>
+  The base threshold ECDSA shard.
+</ParamField>
+
+<ParamField path="auxInfo" type="*AuxiliaryInfo" required>
+  Auxiliary information containing OT seeds.
+</ParamField>
+
+### AuxiliaryInfo
+
+Holds auxiliary key material (OT seeds) for DKLs23 signing.
+
+```go
+type AuxiliaryInfo struct {
+    // private fields
+}
+```
+
+```go
+func NewAuxiliaryInfo(
+    otSenderSeeds ds.Map[sharing.ID, *vsot.SenderOutput],
+    otReceiverSeeds ds.Map[sharing.ID, *vsot.ReceiverOutput],
+) (*AuxiliaryInfo, error)
+```
+
+<ParamField path="otSenderSeeds" type="ds.Map[sharing.ID, *vsot.SenderOutput]" required>
+  OT sender seeds for each peer.
+</ParamField>
+
+<ParamField path="otReceiverSeeds" type="ds.Map[sharing.ID, *vsot.ReceiverOutput]" required>
+  OT receiver seeds for each peer.
+</ParamField>
+
+### PartialSignature (DKLs23)
+
+Holds a partial ECDSA signature in the DKLs23 protocol.
+
+```go
+type PartialSignature[P curves.Point[P, B, S], B algebra.PrimeFieldElement[B], S algebra.PrimeFieldElement[S]] struct {
+    // private fields
+}
+```
+
+```go
+func NewPartialSignature[P curves.Point[P, B, S], B algebra.PrimeFieldElement[B], S algebra.PrimeFieldElement[S]](
+    r P,
+    u, w S,
+) (*PartialSignature[P, B, S], error)
+```
+
+Creates a new partial signature.
+
+<ParamField path="r" type="P" required>
+  The R point (nonce commitment).
+</ParamField>
+
+<ParamField path="u" type="S" required>
+  The u value (partial nonce share).
+</ParamField>
+
+<ParamField path="w" type="S" required>
+  The w value (partial signature share).
+</ParamField>
+
+### Aggregate (DKLs23)
+
+```go
+func Aggregate[P curves.Point[P, B, S], B algebra.PrimeFieldElement[B], S algebra.PrimeFieldElement[S]](
+    suite *ecdsa.Suite[P, B, S],
+    publicKey *ecdsa.PublicKey[P, B, S],
+    message []byte,
+    partialSignatures ...*PartialSignature[P, B, S],
+) (*ecdsa.Signature[S], error)
+```
+
+Aggregates partial signatures into a complete ECDSA signature.
+
+<ParamField path="suite" type="*ecdsa.Suite[P, B, S]" required>
+  The ECDSA suite defining the curve and parameters.
+</ParamField>
+
+<ParamField path="publicKey" type="*ecdsa.PublicKey[P, B, S]" required>
+  The threshold public key.
+</ParamField>
+
+<ParamField path="message" type="[]byte" required>
+  The message that was signed.
+</ParamField>
+
+<ParamField path="partialSignatures" type="...*PartialSignature[P, B, S]" required>
+  The partial signatures from each cosigner.
+</ParamField>
+
+**Returns**: A normalized low-s ECDSA signature with recovery ID, or an error if aggregation fails.
+
+### DKLs23 Key Generation
+
+**Package Import**: `github.com/bronlabs/bron-crypto/pkg/mpc/tsig/tecdsa/dkls23/keygen/dkg`
+
+Provides distributed key generation for DKLs23 threshold ECDSA.
+
+### DKLs23 Signing Variants
+
+DKLs23 supports three signing protocol variants:
+
+#### 1. Standard Interactive Signing
+
+**Package Import**: `github.com/bronlabs/bron-crypto/pkg/mpc/tsig/tecdsa/dkls23/signing/interactive/sign`
+
+Standard multi-round interactive signing protocol.
+
+#### 2. BeaverBoot Signing
+
+**Package Import**: `github.com/bronlabs/bron-crypto/pkg/mpc/tsig/tecdsa/dkls23/signing/interactive/sign_bbot`
+
+Optimized variant using Beaver multiplication triples for improved efficiency.
+
+#### 3. SoftSpoken Signing
+
+**Package Import**: `github.com/bronlabs/bron-crypto/pkg/mpc/tsig/tecdsa/dkls23/signing/interactive/sign_softspoken`
+
+Communication-efficient variant optimized for bandwidth-constrained scenarios.
+
+## Lindell17 Protocol
+
+**Package Import**: `github.com/bronlabs/bron-crypto/pkg/mpc/tsig/tecdsa/lindell17`
+
+**Reference**: [Lindell17 Paper](https://eprint.iacr.org/2017/552)
+
+Lindell17 is a classic 2-party (2-of-2) threshold ECDSA protocol.
+
+### Threshold Constant
+
+```go
+const Threshold = 2
+```
+
+Lindell17 is fixed to 2-of-2 threshold.
+
+### PartialSignature (Lindell17)
+
+```go
+type PartialSignature struct {
+    C3 *paillier.Ciphertext
+}
+```
+
+Carries the encrypted partial signature value.
+
+```go
+func NewPartialSignature(c3 *paillier.Ciphertext) (*PartialSignature, error)
+```
+
+Constructs a partial signature wrapper.
+
+<ParamField path="c3" type="*paillier.Ciphertext" required>
+  The Paillier-encrypted partial signature.
+</ParamField>
+
+### QuorumBytes
+
+```go
+func QuorumBytes(quorum ds.Set[sharing.ID]) [][]byte
+```
+
+Returns sorted quorum IDs in big-endian byte format for domain separation.
+
+## Protocol Comparison
+
+| Feature | DKLs23 | Lindell17 |
+|---------|--------|----------|
+| **Threshold** | t-of-n (arbitrary) | 2-of-2 (fixed) |
+| **Rounds** | ~5-7 (variant dependent) | 3 rounds |
+| **Cryptographic Assumptions** | OT, ZK proofs | Paillier encryption |
+| **Signing Variants** | 3 (standard, BeaverBoot, SoftSpoken) | 1 |
+| **Performance** | Modern, optimized | Classic |
+| **Communication** | Moderate to low (SoftSpoken) | Moderate |
+
+## Errors
+
+```go
+var (
+    ErrNil                = errs.New("nil")
+    ErrFailed             = errs.New("failed")
+    ErrVerificationFailed = errs.New("verification failed")
+    ErrSerialisation      = errs.New("serialisation error")
+    ErrHashing            = errs.New("hashing failed")
+    ErrInvalidArgument    = errs.New("invalid argument")
+)
+```
+
+## Usage Example (DKLs23)
+
+```go
+import (
+    "github.com/bronlabs/bron-crypto/pkg/mpc/tsig/tecdsa/dkls23"
+    "github.com/bronlabs/bron-crypto/pkg/signatures/ecdsa"
+)
+
+// 1. Create DKLs23 shard from DKG output
+baseShard, err := tecdsa.NewShard(
+    dkgOutput.Share(),
+    dkgOutput.VerificationVector(),
+    dkgOutput.AccessStructure(),
+)
+auxInfo, err := dkls23.NewAuxiliaryInfo(otSenderSeeds, otReceiverSeeds)
+shard, err := dkls23.NewShard(baseShard, auxInfo)
+
+// 2. Run signing protocol (variant-specific)
+// Each party produces a partial signature
+partialSig, err := dkls23.NewPartialSignature(r, u, w)
+
+// 3. Aggregate partial signatures
+suite := ecdsa.NewSuite(curve)
+signature, err := dkls23.Aggregate(
+    suite,
+    publicKey,
+    message,
+    partialSig1, partialSig2, partialSig3,
+)
+```
+
+## Type Parameters
+
+- `P`: Elliptic curve point type
+- `B`: Base field element type (curve coordinates)
+- `S`: Scalar field element type (private keys, signatures)

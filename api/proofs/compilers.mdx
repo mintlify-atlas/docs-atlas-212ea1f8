@@ -1,0 +1,404 @@
+---
+title: Sigma Protocol Compilers
+description: Transform interactive sigma protocols into non-interactive zero-knowledge proofs
+---
+
+## Overview
+
+Compilers transform interactive sigma protocols into non-interactive zero-knowledge proofs of knowledge (NIZKPoK). Instead of requiring back-and-forth communication, the prover generates a complete proof that can be verified independently.
+
+The library provides three compilers with different security guarantees:
+
+| Compiler | Security | Use Case |
+|----------|----------|----------|
+| Fiat-Shamir | Sequential | Simple, efficient proofs |
+| Fischlin | UC-secure | Composable protocols |
+| Randomised Fischlin | UC-secure | OR composition support |
+
+## Core Interface
+
+### NonInteractiveProtocol
+
+```go
+type NonInteractiveProtocol[X Statement, W Witness] interface {
+    // Returns the compiler name (e.g., "FiatShamir")
+    Name() Name
+    
+    // Returns the name of the underlying sigma protocol
+    SigmaProtocolName() sigma.Name
+    
+    // Creates a new prover for generating proofs
+    NewProver(sessionID network.SID, transcript transcripts.Transcript) (NIProver[X, W], error)
+    
+    // Creates a new verifier for checking proofs
+    NewVerifier(sessionID network.SID, transcript transcripts.Transcript) (NIVerifier[X], error)
+}
+```
+
+**Source**: `pkg/proofs/sigma/compiler/internal/compiler.go:32-44`
+
+### NIProver
+
+```go
+type NIProver[X Statement, W Witness] interface {
+    // Generates a non-interactive proof for the given statement and witness
+    Prove(statement X, witness W) (NIZKPoKProof, error)
+}
+```
+
+**Source**: `pkg/proofs/sigma/compiler/internal/compiler.go:17-22`
+
+### NIVerifier
+
+```go
+type NIVerifier[X Statement] interface {
+    // Verifies that the proof is valid for the given statement
+    Verify(statement X, proof NIZKPoKProof) error
+}
+```
+
+**Source**: `pkg/proofs/sigma/compiler/internal/compiler.go:24-30`
+
+### Types
+
+```go
+// Name is the identifier for a compiler implementation
+type Name string
+
+// NIZKPoKProof is a serialised non-interactive zero-knowledge proof
+type NIZKPoKProof []byte
+```
+
+## Compile Function
+
+```go
+func Compile[X Statement, W Witness, A Statement, S State, Z Response](
+    compilerName Name,
+    sigmaProtocol sigma.Protocol[X, W, A, S, Z],
+    prng io.Reader,
+) (NonInteractiveProtocol[X, W], error)
+```
+
+Transforms an interactive sigma protocol into a non-interactive protocol using the specified compiler.
+
+**Parameters:**
+- `compilerName`: One of `fiatshamir.Name`, `fischlin.Name`, or `randfischlin.Name`
+- `sigmaProtocol`: The interactive sigma protocol to compile
+- `prng`: Random number generator (used by Fischlin-based compilers)
+
+**Returns:** A non-interactive protocol that can create provers and verifiers
+
+**Source**: `pkg/proofs/sigma/compiler/compiler.go:35-46`
+
+```go
+// Check if a compiler name is supported
+func IsSupported(name Name) bool
+```
+
+**Source**: `pkg/proofs/sigma/compiler/compiler.go:49-56`
+
+## Fiat-Shamir Compiler
+
+**Package**: `pkg/proofs/sigma/compiler/fiatshamir`
+
+The Fiat-Shamir transform replaces the verifier's random challenge with a hash of the transcript, making the protocol non-interactive. This is the simplest and most efficient compiler.
+
+### Security
+
+- **Model**: Random Oracle Model
+- **Security**: Computational (sequential composition)
+- **Soundness**: Requires underlying protocol to have ≥ 128 bits soundness error
+
+### Creating a Compiler
+
+```go
+import "github.com/bronlabs/bron-crypto/pkg/proofs/sigma/compiler/fiatshamir"
+
+func NewCompiler[X Statement, W Witness, A Statement, S State, Z Response](
+    sigmaProtocol sigma.Protocol[X, W, A, S, Z],
+) (NonInteractiveProtocol[X, W], error)
+```
+
+Creates a Fiat-Shamir compiler for the given sigma protocol.
+
+**Source**: `pkg/proofs/sigma/compiler/fiatshamir/fiat_shamir.go:66-82`
+
+### Proof Structure
+
+```go
+type Proof[A sigma.Commitment, Z sigma.Response] struct {
+    A A  // Prover's commitment
+    Z Z  // Prover's response
+}
+```
+
+The challenge is computed as: `e = H(transcript || statement || commitment)`
+
+**Source**: `pkg/proofs/sigma/compiler/fiatshamir/fiat_shamir.go:28-31`
+
+### Example
+
+```go
+import (
+    "crypto/rand"
+    "github.com/bronlabs/bron-crypto/pkg/base/curves/k256"
+    "github.com/bronlabs/bron-crypto/pkg/network"
+    "github.com/bronlabs/bron-crypto/pkg/proofs/dlog/schnorr"
+    "github.com/bronlabs/bron-crypto/pkg/proofs/sigma/compiler/fiatshamir"
+    "github.com/bronlabs/bron-crypto/pkg/transcripts/hagrid"
+)
+
+// Setup sigma protocol
+curve := k256.NewCurve()
+g := curve.Generator()
+protocol, _ := schnorr.NewProtocol(g, rand.Reader)
+
+// Compile to non-interactive
+nizkProtocol, _ := fiatshamir.NewCompiler(protocol)
+
+// Create session ID and transcript
+var sessionID network.SID
+rand.Read(sessionID[:])
+transcript := hagrid.NewTranscript("fiat-shamir-example")
+
+// Create prover and verifier
+prover, _ := nizkProtocol.NewProver(sessionID, transcript.Clone())
+verifier, _ := nizkProtocol.NewVerifier(sessionID, transcript.Clone())
+
+// Generate witness and statement
+secretKey, _ := curve.ScalarStructure().Random(rand.Reader)
+publicKey := g.ScalarOp(secretKey)
+statement := schnorr.NewStatement(publicKey)
+witness := schnorr.NewWitness(secretKey)
+
+// Generate proof
+proof, _ := prover.Prove(statement, witness)
+
+// Verify proof
+err := verifier.Verify(statement, proof)
+if err != nil {
+    // Verification failed
+}
+```
+
+## Fischlin Compiler
+
+**Package**: `pkg/proofs/sigma/compiler/fischlin`
+
+Fischlin's transform provides universally composable (UC) security by requiring the prover to find challenge/response pairs that satisfy a hash constraint.
+
+### Security
+
+- **Model**: Random Oracle Model
+- **Security**: UC-secure (composable)
+- **Soundness**: 128 bits computational security
+
+### Parameters
+
+The compiler automatically computes optimal parameters:
+
+- **ρ (rho)**: Number of parallel repetitions
+- **b**: Number of hash output bits required
+- **t**: Search bound for finding valid challenges
+
+These are derived from the sigma protocol's special soundness property.
+
+**Source**: `pkg/proofs/sigma/compiler/fischlin/fischlin.go:59-85`
+
+### Creating a Compiler
+
+```go
+import "github.com/bronlabs/bron-crypto/pkg/proofs/sigma/compiler/fischlin"
+
+func NewCompiler[X Statement, W Witness, A Statement, S State, Z Response](
+    sigmaProtocol sigma.Protocol[X, W, A, S, Z],
+    prng io.Reader,
+) (NonInteractiveProtocol[X, W], error)
+```
+
+Creates a Fischlin compiler. The `prng` is used for randomness during proof generation.
+
+**Source**: `pkg/proofs/sigma/compiler/fischlin/fischlin.go:59-85`
+
+### Proof Structure
+
+```go
+type Proof[A sigma.Commitment, Z sigma.Response] struct {
+    Rho uint64      // Number of repetitions
+    B   uint64      // Hash output bits
+    A   []A         // Commitments for each repetition
+    E   [][]byte    // Challenges for each repetition
+    Z   []Z         // Responses for each repetition
+}
+```
+
+For each repetition, the prover searches for a challenge `e` such that `H(transcript || a || e)` has `b` leading zero bits.
+
+**Source**: `pkg/proofs/sigma/compiler/fischlin/fischlin.go:35-45`
+
+### Example
+
+```go
+import (
+    "crypto/rand"
+    "github.com/bronlabs/bron-crypto/pkg/proofs/dlog/schnorr"
+    "github.com/bronlabs/bron-crypto/pkg/proofs/sigma/compiler/fischlin"
+)
+
+// Create sigma protocol
+protocol, _ := schnorr.NewProtocol(generator, rand.Reader)
+
+// Compile with Fischlin (UC-secure)
+nizkProtocol, _ := fischlin.NewCompiler(protocol, rand.Reader)
+
+// Use like Fiat-Shamir
+prover, _ := nizkProtocol.NewProver(sessionID, transcript.Clone())
+proof, _ := prover.Prove(statement, witness)
+```
+
+## Randomised Fischlin Compiler
+
+**Package**: `pkg/proofs/sigma/compiler/randfischlin`
+
+A variant of Fischlin that uses fixed parameters and random challenge sampling. More efficient than standard Fischlin while maintaining UC security.
+
+### Security
+
+- **Model**: Random Oracle Model  
+- **Security**: UC-secure (composable)
+- **Soundness**: 128 bits computational security
+
+### Fixed Parameters
+
+```go
+const (
+    Lambda = 128  // Computational security bits
+    L = 8         // Hash output length parameter
+    R = 16        // Number of parallel repetitions (Lambda / L)
+    T = 56        // Challenge sampling bound (log2(Lambda) * L)
+)
+```
+
+**Source**: `pkg/proofs/sigma/compiler/randfischlin/fischlin.go:26-40`
+
+### Creating a Compiler
+
+```go
+import "github.com/bronlabs/bron-crypto/pkg/proofs/sigma/compiler/randfischlin"
+
+func NewCompiler[X Statement, W Witness, A Statement, S State, Z Response](
+    sigmaProtocol sigma.Protocol[X, W, A, S, Z],
+    prng io.Reader,
+) (NonInteractiveProtocol[X, W], error)
+```
+
+Creates a randomised Fischlin compiler. Requires underlying protocol to have ≥ 128 bits soundness.
+
+**Source**: `pkg/proofs/sigma/compiler/randfischlin/fischlin.go:64-81`
+
+### Proof Structure
+
+```go
+type Proof[A sigma.Commitment, Z sigma.Response] struct {
+    A []A         // Commitments (R = 16 repetitions)
+    E [][]byte    // Challenges
+    Z []Z         // Responses
+}
+```
+
+**Source**: `pkg/proofs/sigma/compiler/randfischlin/fischlin.go:46-53`
+
+### Example
+
+```go
+import "github.com/bronlabs/bron-crypto/pkg/proofs/sigma/compiler/randfischlin"
+
+// Compile with randomised Fischlin
+nizkProtocol, _ := randfischlin.NewCompiler(protocol, rand.Reader)
+
+prover, _ := nizkProtocol.NewProver(sessionID, transcript.Clone())
+proof, _ := prover.Prove(statement, witness)
+```
+
+## Using the Generic Compile Function
+
+```go
+import (
+    "github.com/bronlabs/bron-crypto/pkg/proofs/sigma/compiler"
+    "github.com/bronlabs/bron-crypto/pkg/proofs/sigma/compiler/fiatshamir"
+    "github.com/bronlabs/bron-crypto/pkg/proofs/sigma/compiler/fischlin"
+)
+
+// Compile using the generic function
+nizkProtocol, err := compiler.Compile(
+    fiatshamir.Name,  // or fischlin.Name, randfischlin.Name
+    sigmaProtocol,
+    rand.Reader,
+)
+
+// Create prover and verifier
+prover, _ := nizkProtocol.NewProver(sessionID, proverTranscript)
+verifier, _ := nizkProtocol.NewVerifier(sessionID, verifierTranscript)
+
+// Generate and verify proof
+proof, _ := prover.Prove(statement, witness)
+err = verifier.Verify(statement, proof)
+```
+
+## Choosing a Compiler
+
+### Use Fiat-Shamir when:
+- You need maximum efficiency
+- Sequential composition security is sufficient
+- The protocol runs in isolation
+
+### Use Fischlin when:
+- You need UC security for composable protocols
+- The proof will be used in larger protocol compositions
+- You want automatic parameter optimization
+
+### Use Randomised Fischlin when:
+- You need UC security with predictable parameters
+- You're implementing OR compositions
+- Fixed proof size is important
+
+## Security Considerations
+
+<Warning>
+All compilers require the underlying sigma protocol to have sufficient soundness error:
+- **Fiat-Shamir**: ≥ 128 bits (computational security)
+- **Fischlin**: Any soundness (parameters compensate)
+- **Randomised Fischlin**: ≥ 128 bits (computational security)
+</Warning>
+
+### Domain Separation
+
+Always use unique session IDs and transcript labels to prevent cross-protocol attacks:
+
+```go
+var sessionID network.SID
+rand.Read(sessionID[:])  // Fresh random session ID
+
+transcript := hagrid.NewTranscript("my-protocol-v1")
+```
+
+### Transcript Cloning
+
+When using the same protocol for prover and verifier, clone the transcript:
+
+```go
+baseTranscript := hagrid.NewTranscript("protocol")
+prover, _ := nizk.NewProver(sessionID, baseTranscript.Clone())
+verifier, _ := nizk.NewVerifier(sessionID, baseTranscript.Clone())
+```
+
+## Next Steps
+
+- [Sigma Protocols](/api/proofs/sigma) - Learn about interactive protocols
+- [Composition](/api/proofs/composition) - Combine protocols with AND/OR logic
+
+## References
+
+- Fiat-Shamir: "How to Prove Yourself: Practical Solutions to Identification and Signature Problems" (1986)
+- Fischlin: "Communication-Efficient Non-Interactive Proofs of Knowledge with Online Extractors" (2005)
+- Chen & Lindell: "Optimising and Implementing Fischlin's Transform for UC-Secure Zero-Knowledge"

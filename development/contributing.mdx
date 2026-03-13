@@ -1,0 +1,108 @@
+---
+title: 'Contributing'
+description: 'Learn how to contribute to Bron Crypto'
+---
+
+Thanks for your interest in contributing to this project.
+
+## Before you start
+
+- By submitting a contribution, you agree that it will be licensed under the Apache 2.0 License.
+- For security issues, do not open public issues. See the [Security](/development/security) page for reporting vulnerabilities.
+
+## Development environment setup
+
+### Prerequisites
+
+- Go `1.25` (see go.mod for the exact minimum)
+- C/C++ toolchain (tested with GCC but clang should work too)
+- `cmake` and `ninja` (used to build BoringSSL)
+- `git` (used to vendor BoringSSL)
+- `docker` (optional - for regenerating code and test vectors)
+
+### Quick start
+
+1. Install the dependencies listed above.
+2. Build BoringSSL and compile the repo:
+
+```bash
+make build
+```
+
+This builds BoringSSL under `thirdparty/boringssl/` and then compiles all Go packages with the correct CGO flags.
+
+### BoringSSL setup
+
+This library links against a vendored BoringSSL build (static `libcrypto.a`). The Makefile handles this:
+
+```bash
+make build-boringssl
+```
+
+What this does:
+
+- Clones BoringSSL at the pinned tag into `thirdparty/boringssl/`
+- Builds `libcrypto.a` with `cmake` + `ninja`
+- Outputs to `thirdparty/boringssl/build/`
+
+If you want to run test or benchmark targets locally in your IDE, you'll need to set the correct `CGO_CFLAGS` and `CGO_LDFLAGS` to link against the BoringSSL build (see the `build` or `test` targets in the Makefile for reference).
+
+## Development workflow
+
+1. Create a branch.
+2. Make focused, incremental changes.
+3. Add or update tests when relevant.
+4. Run the relevant checks locally:
+
+```bash
+make test
+make lint
+```
+
+Optional (but encouraged):
+
+```bash
+make bench
+make coverage
+```
+
+## Code generation
+
+If you modify files that use `//go:generate`, regenerate code where relevant:
+
+```bash
+make generate
+```
+
+Some generators use Docker. Notable generators in this repo:
+
+- `tools/secparams-codegen`: regenerates security parameter tables (`pkg/base/constants.go`)
+- `tools/field-codegen`: regenerates finite field arithmetic (via Fiat Crypto) used by several curves
+- `pkg/base/algebra/impl/fields/vectors/*`: runs SageMath in Docker to regenerate field test vectors
+
+<Warning>
+If you do not have Docker installed, generators that rely on it will fail. Keep this in mind when modifying code that uses `//go:generate` directives, especially the SageMath vector generators.
+</Warning>
+
+## Docker-based workflow (optional)
+
+If you want a clean, reproducible toolchain, use the provided helper script to run most targets in an isolated container:
+
+```bash
+./run-in-docker.sh make <build|test|bench|lint>
+```
+
+This builds a container from `build.Dockerfile`, mounts the repo at `/src`, and sets `BUILD_PREFIX=docker-` so the BoringSSL build stays separate from the host build.
+
+## Pull request guidelines
+
+- Keep PRs small and focused.
+- Include a clear description of the change and motivation.
+- Link related issues if applicable.
+- Ensure tests pass.
+
+## Code style
+
+- Prefer explicit, readable code over cleverness.
+- Keep exported APIs documented.
+- Ensure lint checks pass.

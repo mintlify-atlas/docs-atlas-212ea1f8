@@ -1,0 +1,173 @@
+---
+title: "Threshold Signatures Overview"
+description: "Common types and interfaces for threshold signature schemes in Bron Crypto"
+---
+
+## Overview
+
+The `tsig` package provides common types and interfaces used across all threshold signature protocols in Bron Crypto. It defines the foundational data structures for managing secret shares, public material, and threshold access structures.
+
+**Package Import**: `github.com/bronlabs/bron-crypto/pkg/mpc/tsig`
+
+## Common Types
+
+### BasePublicMaterial
+
+Contains public information for threshold signature verification, including the access structure, verification vector, and partial public keys for each party.
+
+```go
+type BasePublicMaterial[E algebra.PrimeGroupElement[E, S], S algebra.PrimeFieldElement[S]] struct {
+    // private fields
+}
+```
+
+#### Methods
+
+<ParamField path="AccessStructure()" type="*threshold.Threshold">
+  Returns the threshold access structure defining authorized quorums.
+</ParamField>
+
+<ParamField path="PublicKey()" type="E">
+  Returns the threshold public key (first coefficient of the verification vector).
+</ParamField>
+
+<ParamField path="PartialPublicKeys()" type="ds.Map[sharing.ID, *schnorrlike.PublicKey[E, S]]">
+  Returns the map of party IDs to their partial public keys.
+</ParamField>
+
+<ParamField path="VerificationVector()" type="feldman.VerificationVector[E, S]">
+  Returns the Feldman verification vector for the shared secret.
+</ParamField>
+
+<ParamField path="Equal(other *BasePublicMaterial[E, S])" type="bool">
+  Returns true if this public material equals another.
+</ParamField>
+
+<ParamField path="HashCode()" type="base.HashCode">
+  Returns a hash code for this public material.
+</ParamField>
+
+#### Serialization
+
+```go
+func (spm *BasePublicMaterial[E, S]) MarshalCBOR() ([]byte, error)
+func (spm *BasePublicMaterial[E, S]) UnmarshalCBOR(data []byte) error
+```
+
+### BaseShard
+
+Contains a party's secret share and the associated public material for threshold signing.
+
+```go
+type BaseShard[
+    E algebra.PrimeGroupElement[E, S],
+    S algebra.PrimeFieldElement[S],
+] struct {
+    BasePublicMaterial[E, S]
+    // private fields
+}
+```
+
+#### Methods
+
+<ParamField path="Share()" type="*feldman.Share[S]">
+  Returns the party's Feldman secret share.
+</ParamField>
+
+<ParamField path="Equal(other *BaseShard[E, S])" type="bool">
+  Returns true if this shard equals another.
+</ParamField>
+
+<ParamField path="HashCode()" type="base.HashCode">
+  Returns a hash code for this shard.
+</ParamField>
+
+#### Serialization
+
+```go
+func (sh *BaseShard[E, S]) MarshalCBOR() ([]byte, error)
+func (sh *BaseShard[E, S]) UnmarshalCBOR(data []byte) error
+```
+
+### Constructor
+
+```go
+func NewBaseShard[E algebra.PrimeGroupElement[E, S], S algebra.PrimeFieldElement[S]](
+    share *feldman.Share[S],
+    fv feldman.VerificationVector[E, S],
+    accessStructure *threshold.Threshold,
+) (*BaseShard[E, S], error)
+```
+
+Creates a new base shard from a Feldman share, verification vector, and access structure. It computes the partial public keys for all parties in the access structure.
+
+<ParamField path="share" type="*feldman.Share[S]" required>
+  The party's Feldman secret share.
+</ParamField>
+
+<ParamField path="fv" type="feldman.VerificationVector[E, S]" required>
+  The Feldman verification vector.
+</ParamField>
+
+<ParamField path="accessStructure" type="*threshold.Threshold" required>
+  The threshold access structure defining authorized quorums.
+</ParamField>
+
+**Returns**: A new `BaseShard` or an error if inputs are invalid.
+
+## Common Workflow
+
+All threshold signature schemes in Bron Crypto follow this general pattern:
+
+### 1. Distributed Key Generation (DKG)
+
+Parties run a DKG protocol (e.g., Gennaro DKG) to generate:
+- Secret shares distributed among parties
+- A Feldman verification vector
+- A threshold access structure
+
+### 2. Shard Creation
+
+Each party creates a shard from their DKG output:
+
+```go
+// Example for threshold Schnorr
+shard, err := tschnorr.NewShard(
+    dkgOutput.Share(),
+    dkgOutput.VerificationVector(),
+    dkgOutput.AccessStructure(),
+)
+```
+
+### 3. Threshold Signing
+
+Authorized quorums of parties collaborate to produce signatures:
+- Each party computes a partial signature using their shard
+- An aggregator combines partial signatures into a complete signature
+- Invalid partial signatures can be identified (identifiable abort)
+
+### 4. Verification
+
+Signatures can be verified using the threshold public key, which is derived from the verification vector.
+
+## Error Handling
+
+```go
+var ErrInvalidArgument = errs.New("invalid argument")
+```
+
+Returned when a function receives invalid or nil arguments.
+
+## Related Packages
+
+- [Threshold Schnorr](/api/tsig/schnorr) - Lindell22 threshold Schnorr signatures
+- [Threshold ECDSA](/api/tsig/ecdsa) - DKLs23 and Lindell17 threshold ECDSA
+- [Threshold BLS](/api/tsig/bls) - Boldyreva02 threshold BLS signatures
+
+## Type Parameters
+
+All threshold signature types use generic type parameters:
+
+- `E`: Prime group element type (e.g., elliptic curve point)
+- `S`: Prime field element type (e.g., scalar field element)
+- Additional parameters vary by signature scheme (e.g., pairing-friendly curves for BLS)

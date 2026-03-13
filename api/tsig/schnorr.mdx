@@ -1,0 +1,356 @@
+---
+title: "Threshold Schnorr (Lindell22)"
+description: "API reference for threshold Schnorr signatures using the Lindell 2022 protocol"
+---
+
+## Overview
+
+The `lindell22` package implements the Lindell 2022 threshold Schnorr signing protocol, providing:
+
+- **3-round interactive signing** with identifiable abort
+- **Security in the random oracle model** using hash-based commitments
+- **Support for any Schnorr-like variant** (EdDSA, Taproot, etc.)
+
+**Package Import**: `github.com/bronlabs/bron-crypto/pkg/mpc/tsig/tschnorr/lindell22`
+
+**Reference**: [Lindell 2022 Paper](https://eprint.iacr.org/2022/374)
+
+## Core Types
+
+### Shard
+
+A party's secret key share for threshold Schnorr signing.
+
+```go
+type Shard[GE algebra.PrimeGroupElement[GE, S], S algebra.PrimeFieldElement[S]] = tschnorr.Shard[GE, S]
+```
+
+Inherits from `tschnorr.Shard`, which embeds `tsig.BaseShard`.
+
+#### Methods
+
+<ParamField path="Share()" type="*feldman.Share[S]">
+  Returns the party's Feldman secret share.
+</ParamField>
+
+<ParamField path="PublicKey()" type="*schnorrlike.PublicKey[GE, S]">
+  Returns the threshold public key.
+</ParamField>
+
+<ParamField path="AccessStructure()" type="*threshold.Threshold">
+  Returns the threshold access structure.
+</ParamField>
+
+<ParamField path="PartialPublicKeys()" type="ds.Map[sharing.ID, *schnorrlike.PublicKey[GE, S]]">
+  Returns the map of partial public keys for all parties.
+</ParamField>
+
+<ParamField path="VerificationVector()" type="feldman.VerificationVector[GE, S]">
+  Returns the Feldman verification vector.
+</ParamField>
+
+<ParamField path="PublicKeyMaterial()" type="*PublicMaterial[GE, S]">
+  Returns the public material derived from this shard.
+</ParamField>
+
+<ParamField path="AsSchnorrPrivateKey()" type="(*schnorrlike.PrivateKey[GE, S], error)">
+  Converts the shard to a schnorrlike.PrivateKey for single-party operations.
+</ParamField>
+
+<ParamField path="Equal(other tsig.Shard)" type="bool">
+  Returns true if this shard equals another shard.
+</ParamField>
+
+### PublicMaterial
+
+Public information shared among signing parties.
+
+```go
+type PublicMaterial[GE algebra.PrimeGroupElement[GE, S], S algebra.PrimeFieldElement[S]] = tschnorr.PublicMaterial[GE, S]
+```
+
+<ParamField path="PublicKey()" type="*schnorrlike.PublicKey[GE, S]">
+  Returns the threshold public key.
+</ParamField>
+
+<ParamField path="AccessStructure()" type="*threshold.Threshold">
+  Returns the threshold access structure.
+</ParamField>
+
+<ParamField path="PartialPublicKeys()" type="ds.Map[sharing.ID, *schnorrlike.PublicKey[GE, S]]">
+  Returns the map of partial public keys.
+</ParamField>
+
+### PartialSignature
+
+A party's contribution to the threshold signature.
+
+```go
+type PartialSignature[GE algebra.PrimeGroupElement[GE, S], S algebra.PrimeFieldElement[S]] = tschnorr.PartialSignature[GE, S]
+```
+
+<ParamField path="AsSchnorrSignature()" type="*schnorrlike.Signature[GE, S]">
+  Returns the underlying Schnorr signature.
+</ParamField>
+
+<ParamField path="Bytes()" type="[]byte">
+  Serializes the partial signature to bytes.
+</ParamField>
+
+## Commitment Scheme
+
+Lindell22 uses hash-based commitments for the nonce commitment phase.
+
+```go
+type CommitmentScheme = hash_comm.Scheme
+type Commitment = hash_comm.Commitment
+type Opening = hash_comm.Witness
+type CommitmentKey = hash_comm.Key
+```
+
+### Functions
+
+```go
+var NewCommitmentScheme = hash_comm.NewScheme
+```
+
+Creates a new hash-based commitment scheme.
+
+```go
+func NewCommitmentKey(
+    sid network.SID,
+    pid sharing.ID,
+    quorumBytes [][]byte,
+) (CommitmentKey, error)
+```
+
+Creates a commitment key from session ID, party ID, and quorum information.
+
+<ParamField path="sid" type="network.SID" required>
+  The session identifier.
+</ParamField>
+
+<ParamField path="pid" type="sharing.ID" required>
+  The party identifier.
+</ParamField>
+
+<ParamField path="quorumBytes" type="[][]byte" required>
+  Sorted quorum IDs in big-endian format.
+</ParamField>
+
+```go
+func QuorumBytes(quorum ds.Set[sharing.ID]) [][]byte
+```
+
+Returns sorted quorum IDs in big-endian format, used for commitment scheme CRS and dlog proofs.
+
+## Key Generation
+
+**Package Import**: `github.com/bronlabs/bron-crypto/pkg/mpc/tsig/tschnorr/lindell22/keygen`
+
+### DKGOutput
+
+```go
+type DKGOutput[GE algebra.PrimeGroupElement[GE, S], S algebra.PrimeFieldElement[S]] = gennaro.DKGOutput[GE, S]
+```
+
+The output of a distributed key generation protocol.
+
+### NewShard
+
+```go
+func NewShard[
+    GE algebra.PrimeGroupElement[GE, S], S algebra.PrimeFieldElement[S],
+](
+    output *gennaro.DKGOutput[GE, S],
+) (*lindell22.Shard[GE, S], error)
+```
+
+Creates a threshold Schnorr shard from DKG output.
+
+<ParamField path="output" type="*gennaro.DKGOutput[GE, S]" required>
+  The output from a Gennaro DKG protocol execution.
+</ParamField>
+
+**Returns**: A new `Shard` or an error if shard creation fails.
+
+## Signing Protocol
+
+**Package Import**: `github.com/bronlabs/bron-crypto/pkg/mpc/tsig/tschnorr/lindell22/signing`
+
+### Cosigner
+
+A participant in the Lindell22 threshold Schnorr signing protocol.
+
+```go
+type Cosigner[GE algebra.PrimeGroupElement[GE, S], S algebra.PrimeFieldElement[S], M schnorrlike.Message] struct {
+    // private fields
+}
+```
+
+#### Methods
+
+<ParamField path="SessionID()" type="network.SID">
+  Returns the session identifier for this signing session.
+</ParamField>
+
+<ParamField path="SharingID()" type="sharing.ID">
+  Returns the party's identifier in the secret sharing scheme.
+</ParamField>
+
+<ParamField path="Quorum()" type="network.Quorum">
+  Returns the set of parties participating in this signing session.
+</ParamField>
+
+<ParamField path="Shard()" type="*lindell22.Shard[GE, S]">
+  Returns the party's secret key share.
+</ParamField>
+
+<ParamField path="Variant()" type="tschnorr.MPCFriendlyVariant[GE, S, M]">
+  Returns the Schnorr variant being used for signing.
+</ParamField>
+
+<ParamField path="ComputePartialSignature(aggregatedNonceCommitment GE, challenge S)" type="(*lindell22.PartialSignature[GE, S], error)">
+  Computes this party's contribution to the threshold signature.
+</ParamField>
+
+### NewCosigner
+
+```go
+func NewCosigner[
+    GE algebra.PrimeGroupElement[GE, S], S algebra.PrimeFieldElement[S], M schnorrlike.Message,
+](
+    ctx *session.Context,
+    shard *lindell22.Shard[GE, S],
+    niCompilerName compiler.Name,
+    variant tschnorr.MPCFriendlyVariant[GE, S, M],
+    prng io.Reader,
+) (*Cosigner[GE, S, M], error)
+```
+
+Creates a new cosigner for threshold Schnorr signing.
+
+<ParamField path="ctx" type="*session.Context" required>
+  The session context containing party ID, quorum, and transcript.
+</ParamField>
+
+<ParamField path="shard" type="*lindell22.Shard[GE, S]" required>
+  The party's secret key share.
+</ParamField>
+
+<ParamField path="niCompilerName" type="compiler.Name" required>
+  The non-interactive compiler to use for discrete log proofs (e.g., FiatShamir).
+</ParamField>
+
+<ParamField path="variant" type="tschnorr.MPCFriendlyVariant[GE, S, M]" required>
+  The Schnorr variant (e.g., EdDSA, Taproot).
+</ParamField>
+
+<ParamField path="prng" type="io.Reader" required>
+  Cryptographic random number generator.
+</ParamField>
+
+### Aggregator
+
+Combines partial signatures into a complete threshold signature.
+
+```go
+type Aggregator[
+    VR tschnorr.MPCFriendlyVariant[GE, S, M],
+    GE algebra.PrimeGroupElement[GE, S],
+    S algebra.PrimeFieldElement[S],
+    M schnorrlike.Message,
+] struct {
+    // private fields
+}
+```
+
+#### Methods
+
+<ParamField path="PublicMaterial()" type="*lindell22.PublicMaterial[GE, S]">
+  Returns the public key material for signature verification.
+</ParamField>
+
+<ParamField path="Aggregate(partialSignatures network.RoundMessages[*lindell22.PartialSignature[GE, S]], message M)" type="(*schnorrlike.Signature[GE, S], error)">
+  Combines partial signatures into a complete signature, verifying validity. Returns an identifiable abort error if any partial signature is invalid.
+</ParamField>
+
+### NewAggregator
+
+```go
+func NewAggregator[
+    SCH tschnorr.MPCFriendlyScheme[VR, GE, S, M, KG, SG, VF],
+    VR tschnorr.MPCFriendlyVariant[GE, S, M],
+    GE algebra.PrimeGroupElement[GE, S], S algebra.PrimeFieldElement[S], M schnorrlike.Message,
+    KG schnorrlike.KeyGenerator[GE, S], SG schnorrlike.Signer[VR, GE, S, M], VF schnorrlike.Verifier[VR, GE, S, M],
+](
+    pk *lindell22.PublicMaterial[GE, S],
+    scheme SCH,
+) (*Aggregator[VR, GE, S, M], error)
+```
+
+Creates a new signature aggregator.
+
+<ParamField path="pk" type="*lindell22.PublicMaterial[GE, S]" required>
+  The public key material.
+</ParamField>
+
+<ParamField path="scheme" type="SCH" required>
+  The Schnorr signature scheme.
+</ParamField>
+
+## Errors
+
+```go
+var (
+    ErrNilArgument       = errs.New("nil argument")
+    ErrInvalidRound      = errs.New("invalid round")
+    ErrInvalidType       = errs.New("invalid type")
+    ErrInvalidMembership = errs.New("invalid membership")
+)
+```
+
+## Usage Example
+
+```go
+import (
+    "github.com/bronlabs/bron-crypto/pkg/mpc/tsig/tschnorr/lindell22"
+    "github.com/bronlabs/bron-crypto/pkg/mpc/tsig/tschnorr/lindell22/keygen"
+    "github.com/bronlabs/bron-crypto/pkg/mpc/tsig/tschnorr/lindell22/signing"
+)
+
+// 1. Create shard from DKG output
+shard, err := keygen.NewShard(dkgOutput)
+if err != nil {
+    return err
+}
+
+// 2. Create cosigner
+cosigner, err := signing.NewCosigner(
+    sessionCtx,
+    shard,
+    compiler.FiatShamir,
+    schnorrVariant,
+    rand.Reader,
+)
+if err != nil {
+    return err
+}
+
+// 3. Run signing protocol (3 rounds)
+// Round 1: Nonce commitment
+// Round 2: Nonce opening and dlog proof
+// Round 3: Compute partial signature
+partialSig, err := cosigner.ComputePartialSignature(aggregatedR, challenge)
+
+// 4. Aggregate partial signatures
+aggregator, err := signing.NewAggregator(publicMaterial, scheme)
+finalSig, err := aggregator.Aggregate(partialSignatures, message)
+```
+
+## Security Considerations
+
+- Uses hash-based commitments, requiring the **random oracle model**
+- Provides **identifiable abort** - malicious parties can be detected
+- Requires a **non-interactive compiler** (e.g., Fiat-Shamir) for discrete log proofs
+- Session IDs must be unique to prevent replay attacks

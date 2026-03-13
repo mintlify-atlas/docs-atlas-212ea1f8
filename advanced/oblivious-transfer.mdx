@@ -1,0 +1,616 @@
+---
+title: 'Oblivious Transfer'
+description: 'Oblivious transfer protocols and extensions in Bron Crypto'
+---
+
+## Overview
+
+Oblivious Transfer (OT) is a fundamental cryptographic primitive where a sender transfers one of potentially many messages to a receiver, but remains oblivious to which message was transferred. Bron Crypto provides production-ready OT protocols in the `pkg/ot` package.
+
+## What is Oblivious Transfer?
+
+In 1-out-of-2 OT:
+- The sender has two messages: m₀ and m₁
+- The receiver has a choice bit: b ∈ {0, 1}
+- After the protocol:
+  - The receiver learns mᵦ (the chosen message)
+  - The sender learns nothing about b (oblivious to the choice)
+  - The receiver learns nothing about m₁₋ᵦ (the other message)
+
+### Applications
+
+- **Secure Two-Party Computation**: Building blocks for garbled circuits
+- **Private Set Intersection**: Computing set intersections privately
+- **Private Information Retrieval**: Database queries without revealing the query
+- **MPC Protocols**: DKLS23 ECDSA signing uses OT extensively
+
+## OT Interface
+
+Bron Crypto defines a common interface for OT protocols:
+
+### Suite Parameters
+
+```go
+type Suite interface {
+    Xi() int  // Batch size (number of parallel OTs)
+    L() int   // Message block length
+}
+```
+
+OT protocols operate on batches of `xi` parallel OTs, each transferring `l` blocks.
+
+### OT Outputs
+
+**Sender Output**:
+```go
+type SenderOutput[D any] struct {
+    Messages [][2][]D  // For each OT: [message0, message1]
+}
+```
+
+**Receiver Output**:
+```go
+type ReceiverOutput[D any] struct {
+    Choices  []byte    // Choice bits (packed)
+    Messages [][]D     // Selected messages
+}
+```
+
+## Base OT Protocols
+
+Base OT protocols provide the initial OTs needed to bootstrap OT extension.
+
+### BBOT (Batched Simplest OT)
+
+The `pkg/ot/base/ecbbot` package implements the "Batched Simplest OT" protocol from Figure 3 of MRR21.
+
+**Properties**:
+- Endemic security (secure against semi-honest adversaries)
+- Efficient for small batches
+- Based on elliptic curve Diffie-Hellman
+
+**Usage**:
+```go
+import (
+    "github.com/bronlabs/bron-crypto/pkg/ot/base/ecbbot"
+    "github.com/bronlabs/bron-crypto/pkg/network"
+)
+
+// Sender side
+senderParticipant, err := ecbbot.NewSender(
+    ctx,         // Session context
+    suite,       // OT parameters (xi, l)
+    group,       // Elliptic curve group
+)
+if err != nil {
+    return err
+}
+
+runner := ecbbot.NewSenderRunner(senderParticipant)
+senderOutput, err := runner.Run(router)
+if err != nil {
+    return err
+}
+
+// senderOutput.Messages contains the random OT messages
+
+// Receiver side
+receiverParticipant, err := ecbbot.NewReceiver(
+    ctx,
+    suite,
+    group,
+    choiceBits,  // []byte of choice bits
+)
+if err != nil {
+    return err
+}
+
+runner := ecbbot.NewReceiverRunner(receiverParticipant)
+receiverOutput, err := runner.Run(router)
+if err != nil {
+    return err
+}
+
+// receiverOutput.Messages contains the selected messages
+```
+
+### VSOT (Verifiable Simplest OT)
+
+The `pkg/ot/base/vsot` package provides a verifiable variant with malicious security.
+
+## OT Extension
+
+OT extension protocols use a small number of base OTs to generate a large number of OTs efficiently.
+
+**Key Idea**: Use `κ` base OTs (where κ is the security parameter) to generate millions of OTs using only symmetric cryptography (hash functions and XOR).
+
+### SoftSpoken OT Extension
+
+The `pkg/ot/extension/softspoken` package implements the SoftSpoken maliciously secure OT extension protocol.
+
+**Properties**:
+- Malicious security (secure against active adversaries)
+- Highly efficient for large batches
+- Based on the IKNP extension with consistency checks
+
+**Protocol Structure**:
+
+```go
+import "github.com/bronlabs/bron-crypto/pkg/ot/extension/softspoken"
+
+// 1. Setup: Run base OTs (roles reversed!)
+// Receiver becomes sender for base OT
+// Sender becomes receiver for base OT
+
+// 2. Extension phase
+senderParticipant, err := softspoken.NewSender(
+    ctx,
+    suite,        // (xi, l) for the extended OTs
+    baseSuite,    // (kappa, l) for base OTs
+    baseOTOutput, // Output from base OT (as receiver)
+)
+if err != nil {
+    return err
+}
+
+runner := softspoken.NewSenderRunner(senderParticipant)
+extendedOutput, err := runner.Run(router)
+if err != nil {
+    return err
+}
+
+// Similarly for receiver
+receiverParticipant, err := softspoken.NewReceiver(
+    ctx,
+    suite,
+    baseSuite,
+    baseOTOutput,  // Output from base OT (as sender)
+    choiceBits,    // Choice bits for extended OTs
+)
+if err != nil {
+    return err
+}
+
+runner = softspoken.NewReceiverRunner(receiverParticipant)
+extendedOutput, err = runner.Run(router)
+```
+
+### OT Extension Rounds
+
+SoftSpoken OT extension has multiple rounds:
+
+1. **Round 1**: Receiver sends masked matrix
+2. **Round 2**: Sender sends consistency check values
+3. **Round 3**: Receiver verifies and both parties derive OT outputs
+
+See `pkg/ot/extension/softspoken/rounds.go` for implementation details.
+
+## RVOLE (Random Vector Oblivious Linear Evaluation)
+
+RVOLE is a more powerful primitive that enables efficient multiplication in MPC protocols.
+
+### What is RVOLE?
+
+In RVOLE:
+- Sender receives random (u, v) pairs where v = u·Δ + w
+- Receiver receives Δ (global MAC key) and w (random offset)
+- Used to create authenticated shares for secure computation
+
+### RVOLE Protocols
+
+Bron Crypto provides two RVOLE implementations:
+
+#### BBOT-based RVOLE
+
+The `pkg/mpc/rvole/bbot` package implements RVOLE using BBOT OT:
+
+```go
+import "github.com/bronlabs/bron-crypto/pkg/mpc/rvole/bbot"
+
+// Sender side
+senderParticipant, err := rvole_bbot.NewSender(
+    ctx,
+    suite,
+    field,  // Prime field for computations
+    group,  // Elliptic curve group
+)
+if err != nil {
+    return err
+}
+
+runner := rvole_bbot.NewSenderRunner(senderParticipant)
+senderOutput, err := runner.Run(router)
+if err != nil {
+    return err
+}
+
+// senderOutput contains (u, v) pairs
+
+// Receiver side
+receiverParticipant, err := rvole_bbot.NewReceiver(
+    ctx,
+    suite,
+    field,
+    group,
+)
+if err != nil {
+    return err
+}
+
+runner = rvole_bbot.NewReceiverRunner(receiverParticipant)
+receiverOutput, err := runner.Run(router)
+if err != nil {
+    return err
+}
+
+// receiverOutput contains Δ and w values
+```
+
+#### SoftSpoken-based RVOLE
+
+The `pkg/mpc/rvole/softspoken` package implements RVOLE using SoftSpoken OT extension:
+
+```go
+import "github.com/bronlabs/bron-crypto/pkg/mpc/rvole/softspoken"
+
+// Similar API to BBOT variant, but with malicious security
+senderParticipant, err := rvole_softspoken.NewSender(
+    ctx,
+    suite,
+    field,
+    group,
+)
+```
+
+**When to Use**:
+- **BBOT RVOLE**: Semi-honest security, better performance
+- **SoftSpoken RVOLE**: Malicious security, required for production systems
+
+### RVOLE for Multiplication
+
+RVOLE enables efficient authenticated multiplication in MPC:
+
+```go
+// Parties hold authenticated shares [x] and [y]
+// Goal: Compute [z] = [x] · [y]
+
+// Use RVOLE to get multiplication triples
+// Sender gets (u_i, v_i) where v_i = u_i·Δ + w_i
+// Receiver gets Δ and w_i values
+
+// These can be converted to Beaver triples for multiplication
+```
+
+See `pkg/mpc/rvole/softspoken/mul.go` for the multiplication protocol implementation.
+
+## Practical Examples
+
+### Example 1: Basic OT with BBOT
+
+```go
+package main
+
+import (
+    "crypto/rand"
+    "fmt"
+    "github.com/bronlabs/bron-crypto/pkg/ot/base/ecbbot"
+    "github.com/bronlabs/bron-crypto/pkg/ot"
+    "github.com/bronlabs/bron-crypto/pkg/base/algebra/secp256k1"
+)
+
+func runBBOT() error {
+    // Setup
+    group := secp256k1.Group()
+    suite, _ := ot.NewDefaultSuite(128, 32)  // 128 OTs, 32-byte blocks
+    
+    // Create choice bits for receiver
+    choiceBits := make([]byte, suite.Xi()/8)
+    rand.Read(choiceBits)
+    
+    // Create session context (simplified for example)
+    ctx, err := createSessionContext()
+    if err != nil {
+        return err
+    }
+    
+    // Run protocol (in real code, sender and receiver are separate processes)
+    // Sender
+    senderPart, _ := ecbbot.NewSender(ctx, suite, group)
+    senderRunner := ecbbot.NewSenderRunner(senderPart)
+    
+    // Receiver
+    receiverPart, _ := ecbbot.NewReceiver(ctx, suite, group, choiceBits)
+    receiverRunner := ecbbot.NewReceiverRunner(receiverPart)
+    
+    // Execute over network (using test coordinator)
+    coordinator := createTestCoordinator()
+    senderOut, receiverOut, err := coordinator.Run(
+        senderRunner,
+        receiverRunner,
+    )
+    if err != nil {
+        return err
+    }
+    
+    // Verify correctness
+    for i := 0; i < suite.Xi(); i++ {
+        choiceBit := getChoiceBit(choiceBits, i)
+        expected := senderOut.Messages[i][choiceBit]
+        actual := receiverOut.Messages[i]
+        
+        if !equal(expected, actual) {
+            return fmt.Errorf("OT %d mismatch", i)
+        }
+    }
+    
+    fmt.Printf("Successfully ran %d OTs\n", suite.Xi())
+    return nil
+}
+```
+
+### Example 2: OT Extension with SoftSpoken
+
+```go
+func runOTExtension() error {
+    // Parameters
+    kappa := 128  // Security parameter
+    xi := 1000000 // Number of extended OTs
+    l := 16       // Block length
+    
+    baseSuite, _ := ot.NewDefaultSuite(kappa, l)
+    extSuite, _ := ot.NewDefaultSuite(xi, l)
+    
+    // Step 1: Run base OTs (roles reversed!)
+    // Sender acts as receiver in base OT
+    baseChoices := make([]byte, kappa/8)
+    rand.Read(baseChoices)
+    
+    baseReceiverPart, _ := ecbbot.NewReceiver(
+        baseCtx, baseSuite, group, baseChoices,
+    )
+    baseReceiverOut, err := runProtocol(baseReceiverPart)
+    if err != nil {
+        return err
+    }
+    
+    // Receiver acts as sender in base OT
+    baseSenderPart, _ := ecbbot.NewSender(
+        baseCtx, baseSuite, group,
+    )
+    baseSenderOut, err := runProtocol(baseSenderPart)
+    if err != nil {
+        return err
+    }
+    
+    // Step 2: Run OT extension
+    extChoices := make([]byte, xi/8)
+    rand.Read(extChoices)
+    
+    // Sender uses base receiver output
+    senderPart, _ := softspoken.NewSender(
+        extCtx, extSuite, baseSuite, baseReceiverOut,
+    )
+    senderRunner := softspoken.NewSenderRunner(senderPart)
+    
+    // Receiver uses base sender output
+    receiverPart, _ := softspoken.NewReceiver(
+        extCtx, extSuite, baseSuite, baseSenderOut, extChoices,
+    )
+    receiverRunner := softspoken.NewReceiverRunner(receiverPart)
+    
+    // Execute
+    senderOut, receiverOut, err := coordinator.Run(
+        senderRunner, receiverRunner,
+    )
+    if err != nil {
+        return err
+    }
+    
+    fmt.Printf("Extended %d base OTs to %d OTs\n", kappa, xi)
+    return nil
+}
+```
+
+### Example 3: Using RVOLE for Secure Multiplication
+
+```go
+func secureMult() error {
+    // Setup RVOLE
+    field := secp256k1.ScalarField()
+    suite, _ := ot.NewDefaultSuite(1, 1)  // Single multiplication
+    
+    // Run RVOLE
+    senderPart, _ := rvole_softspoken.NewSender(
+        ctx, suite, field, group,
+    )
+    senderOut, _ := runProtocol(senderPart)
+    
+    receiverPart, _ := rvole_softspoken.NewReceiver(
+        ctx, suite, field, group,
+    )
+    receiverOut, _ := runProtocol(receiverPart)
+    
+    // Now parties have:
+    // Sender: (u, v) where v = u·Δ + w
+    // Receiver: Δ, w
+    
+    // Convert to Beaver triple for multiplication
+    // [a] = u (sender) and 0 (receiver)
+    // [b] = 0 (sender) and Δ (receiver)
+    // [c] = v (sender) and w (receiver)
+    // Property: [c] = [a]·[b] (in authenticated form)
+    
+    // Use triple to compute [x]·[y] with one round:
+    // 1. Reveal [d] = [x] - [a] and [e] = [y] - [b]
+    // 2. Compute [z] = [c] + [e]·[a] + [d]·[b] + d·e
+    
+    fmt.Println("RVOLE-based multiplication complete")
+    return nil
+}
+```
+
+## OT in MPC Protocols
+
+### DKLS23 ECDSA Signing
+
+The DKLS23 threshold ECDSA protocol uses OT extensively:
+
+```go
+import "github.com/bronlabs/bron-crypto/pkg/mpc/tsig/tecdsa/dkls23/signing/interactive/sign_softspoken"
+
+// The signing protocol internally uses SoftSpoken OT extension
+// for secure multiplication of additive shares
+
+signer, err := sign_softspoken.NewSigner(
+    ctx,
+    shard,     // Key shard
+    message,   // Message to sign
+    // ... other parameters
+)
+
+// OT is used transparently in the protocol rounds
+runner := sign_softspoken.NewRunner(signer)
+signature, err := runner.Run(router)
+```
+
+### OT Variants in DKLS23
+
+DKLS23 has three signing variants:
+
+1. **Standard** (`pkg/mpc/tsig/tecdsa/dkls23/signing/interactive/sign`): Generic OT
+2. **BBOT-optimized** (`sign_bbot`): Uses BBOT for base OT
+3. **SoftSpoken-optimized** (`sign_softspoken`): Uses SoftSpoken extension
+
+**Performance comparison**:
+- BBOT: Faster for 2-party, semi-honest security
+- SoftSpoken: Better for n-party, malicious security, large batches
+
+## Security Considerations
+
+### Semi-Honest vs. Malicious
+
+- **Semi-Honest (BBOT)**: Parties follow protocol but try to learn extra information
+- **Malicious (VSOT, SoftSpoken)**: Parties may deviate arbitrarily from protocol
+
+**Recommendation**: Use malicious-secure protocols (SoftSpoken) in production.
+
+### OT Extension Security
+
+OT extension security relies on:
+1. **Base OT security**: κ base OTs must be secure
+2. **Correlation robustness**: Hash functions must be correlation robust
+3. **Random oracle model**: Security proofs assume random oracle
+
+### Bit Security
+
+- Base OTs typically use κ=128 for 128-bit security
+- OT extension maintains the security level of base OTs
+- Use κ=256 for post-quantum resistance (classical security only)
+
+## Performance Optimization
+
+### Batching
+
+OT protocols are much more efficient in batches:
+
+```go
+// Bad: Running many small OT instances
+for i := 0; i < 1000000; i++ {
+    singleOT()
+}
+
+// Good: One large batch
+suite, _ := ot.NewDefaultSuite(1000000, blockSize)
+batchOT(suite)
+```
+
+### Preprocessing
+
+For interactive protocols:
+
+1. **Precompute OTs** before inputs are known
+2. **Store OT outputs** for later use
+3. **Amortize base OT cost** across many extension instances
+
+### Network Optimization
+
+- OT extension requires significant bandwidth
+- Use compression for choice bits when possible
+- Consider network topology for multi-party protocols
+
+## Implementation Details
+
+### Bit Manipulation
+
+The `pkg/ot/bits.go` file provides utilities for choice bit manipulation:
+
+```go
+// Get choice bit i from packed byte array
+func GetChoiceBit(choices []byte, i int) byte {
+    byteIndex := i / 8
+    bitIndex := uint(i % 8)
+    return (choices[byteIndex] >> bitIndex) & 1
+}
+
+// Set choice bit i in packed byte array
+func SetChoiceBit(choices []byte, i int, bit byte) {
+    byteIndex := i / 8
+    bitIndex := uint(i % 8)
+    if bit == 1 {
+        choices[byteIndex] |= (1 << bitIndex)
+    } else {
+        choices[byteIndex] &^= (1 << bitIndex)
+    }
+}
+```
+
+### Message Encoding
+
+OT messages are typically byte arrays:
+
+```go
+// Encode field element as OT message
+func encodeFieldElement[F algebra.PrimeFieldElement[F]](elem F) []byte {
+    return elem.Bytes()
+}
+
+// Decode OT message to field element
+func decodeFieldElement[F algebra.PrimeFieldElement[F]](
+    field algebra.PrimeField[F],
+    bytes []byte,
+) (F, error) {
+    return field.FromBytes(bytes)
+}
+```
+
+## Testing OT Protocols
+
+The `pkg/network/testutils` package provides utilities for testing OT protocols:
+
+```go
+import "github.com/bronlabs/bron-crypto/pkg/network/testutils"
+
+// Create test coordinator
+coordinator := testutils.NewCoordinator(partyIDs)
+
+// Run sender and receiver in parallel
+results, err := coordinator.Execute(
+    senderRunner,
+    receiverRunner,
+)
+
+// Verify OT correctness
+for i := 0; i < suite.Xi(); i++ {
+    choiceBit := getChoiceBit(choices, i)
+    assert.Equal(t,
+        senderOut.Messages[i][choiceBit],
+        receiverOut.Messages[i],
+    )
+}
+```
+
+## Related Documentation
+
+- [MPC Protocols](/advanced/mpc-protocols) - Protocols that use OT
+- [Zero-Knowledge Proofs](/advanced/zero-knowledge-proofs) - Complementary primitive
+- [Secret Sharing](/advanced/secret-sharing) - Another MPC building block

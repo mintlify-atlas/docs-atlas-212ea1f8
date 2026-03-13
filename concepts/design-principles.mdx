@@ -1,0 +1,631 @@
+---
+title: 'Design Principles'
+description: 'The core principles guiding Bron Crypto architecture and implementation'
+---
+
+## Overview
+
+Bron Crypto is built on three fundamental principles that guide every architectural decision:
+
+<CardGroup cols={3}>
+  <Card title="Redundancy" icon="layer-group">
+    Multiple implementations with different assumptions
+  </Card>
+  <Card title="Reusability" icon="recycle">
+    Modular components that compose cleanly
+  </Card>
+  <Card title="Interfaces" icon="puzzle-piece">
+    Interface-driven design for maximum flexibility
+  </Card>
+</CardGroup>
+
+These principles reflect a library designed for the **frontier of cryptographic research** rather than settled, standardized cryptography.
+
+## Principle 1: Redundancy
+
+<Card title="The Redundancy Principle" icon="shield-halved">
+  Since we operate at the frontier of cryptographic research rather than in the domain of "settled" cryptography, we plan for yet-unknown protocol-level vulnerabilities by providing alternative implementations that rely on different cryptographic assumptions and tools.
+</Card>
+
+### Why Redundancy Matters
+
+At the frontier of cryptographic research:
+
+- New attacks may be discovered against specific protocols
+- Cryptographic assumptions may turn out to be weaker than expected
+- Implementation strategies may have subtle vulnerabilities
+- Having alternatives provides resilience against the unknown
+
+### Redundancy in Practice
+
+#### Threshold ECDSA: Three Variants of DKLs23
+
+The library provides three different implementations of the DKLs23 threshold ECDSA protocol, each with different trade-offs:
+
+<AccordionGroup>
+  <Accordion title="Variant 1: With OT Extensions" icon="1">
+    **Location**: `pkg/mpc/tsig/tecdsa/dkls23/signing/interactive/sign_softspoken/`
+    
+    **Properties**:
+    - Compatible with the original paper
+    - Uses oblivious transfer extensions for efficiency
+    - Relies on OT protocol security assumptions
+  </Accordion>
+  
+  <Accordion title="Variant 2: Without OT Extensions (BBOT)" icon="2">
+    **Location**: `pkg/mpc/tsig/tecdsa/dkls23/signing/interactive/sign_bbot/`
+    
+    **Properties**:
+    - Avoids OT extension protocols
+    - Different cryptographic assumptions
+    - Alternative implementation strategy
+  </Accordion>
+  
+  <Accordion title="Variant 3: Generating Base OT" icon="3">
+    **Location**: `pkg/mpc/tsig/tecdsa/dkls23/signing/interactive/sign/`
+    
+    **Properties**:
+    - Generates base OT during signing
+    - Different performance characteristics
+    - Self-contained OT generation
+  </Accordion>
+</AccordionGroup>
+
+#### Multiple Threshold ECDSA Protocols
+
+Beyond variants of a single protocol, the library provides entirely different approaches:
+
+- **DKLs23**: Latest research with multiple instantiations
+- **Lindell17**: Alternative protocol with different security properties and efficiency trade-offs
+
+**Reference**: `pkg/mpc/tsig/tecdsa/`
+
+#### Multiple Sigma Protocol Compilers
+
+For making sigma protocols non-interactive, the library offers multiple compilers:
+
+<Tabs>
+  <Tab title="Fiat-Shamir">
+    **Location**: `pkg/proofs/sigma/compiler/fiatshamir/`
+    
+    - Standard Fiat-Shamir transformation
+    - Requires Random Oracle Model
+    - Most efficient compiler
+  </Tab>
+  
+  <Tab title="Fischlin">
+    **Location**: `pkg/proofs/sigma/compiler/fischlin/`
+    
+    - Alternative to Fiat-Shamir
+    - Different security assumptions
+    - More computational overhead
+  </Tab>
+  
+  <Tab title="Randomised Fischlin">
+    **Location**: `pkg/proofs/sigma/compiler/randfischlin/`
+    
+    - Variant of Fischlin's compiler
+    - Different efficiency trade-offs
+    - Another security profile
+  </Tab>
+</Tabs>
+
+Users can switch between compilers with minimal code changes, choosing the one that best fits their security requirements.
+
+<Info>
+  If a weakness is discovered in one compiler (e.g., weaknesses in the Random Oracle Model), protocols can be recompiled using an alternative without changing the underlying sigma protocol.
+</Info>
+
+## Principle 2: Reusability
+
+<Card title="The Reusability Principle" icon="recycle">
+  Cryptography code is typically written once, audited, and then forgotten. We aim for reusability through modular design.
+</Card>
+
+### Modular Sigma Protocols
+
+Sigma protocols demonstrate reusability through composition:
+
+<Steps>
+  <Step title="Create Basic Protocol">
+    Implement a sigma protocol once (e.g., proof of discrete log knowledge)
+  </Step>
+  
+  <Step title="Apply Compilers">
+    Make it non-interactive using any compiler:
+    ```go
+    // pkg/proofs/sigma/compiler/
+    - fiatshamir/     // Fiat-Shamir
+    - fischlin/       // Fischlin
+    - randfischlin/   // Randomised Fischlin
+    ```
+  </Step>
+  
+  <Step title="Compose Protocols">
+    Combine multiple proofs with minimal additional code:
+    ```go
+    // pkg/proofs/sigma/compose/
+    - sigand/  // AND composition
+    - sigor/   // OR composition  
+    ```
+  </Step>
+</Steps>
+
+**Key Insight** (from `pkg/proofs/sigma/README.md:14-19`):
+
+<Info>
+  The OR composition of proofs requires a valid simulator for proof generation. To prove `x_0 OR x_1`, we must know how to convincingly simulate the one we don't know and thus can't prove knowledge of!
+</Info>
+
+The sigma protocol interface includes `RunHonestVerifierZkSimulator` specifically to enable this composition pattern.
+
+### Shared Number Theory Infrastructure
+
+The Chinese Remainder Theorem and modular arithmetic demonstrate infrastructure reuse:
+
+<CodeGroup>
+```go CRT Implementation
+// pkg/base/nt/crt
+// Machinery for Chinese Remainder Theorem
+// Implemented once, independently
+```
+
+```go Fast Modular Arithmetic  
+// pkg/base/nt/modular
+// Modular arithmetic with CRT optimization
+// Also implemented independently
+```
+
+```go Paillier Encryption
+// pkg/encryption/paillier/
+// Uses both CRT and modular arithmetic
+// No Paillier-specific number theory code
+```
+
+```go Future RSA (Hypothetical)
+// Future RSA implementation
+// Will reuse same CRT and modular code
+// No duplication needed
+```
+</CodeGroup>
+
+**Benefits**:
+
+- Single implementation to audit
+- Optimizations benefit all users
+- Bug fixes propagate automatically
+- New applications get proven infrastructure
+
+### Composable Cryptographic Primitives
+
+The library's modular design enables composition patterns:
+
+**Example: Hybrid Encryption**
+
+The KEM/DEM abstraction (`pkg/encryption/kemdem.go`) allows:
+
+```go
+// Generic hybrid encryption pattern
+type HybridScheme[
+  SK, PK, M, C, U,  // Types
+  KG, KM, DM, ENC, DEC,  // Components
+] interface {
+  Scheme[...]
+  KEM(...KEMOption) (KM, error)   // Key Encapsulation
+  DEM(...DEMOption) (DM, error)   // Data Encapsulation
+}
+```
+
+This enables:
+- Swapping KEM implementations (different key agreement protocols)
+- Swapping DEM implementations (different symmetric schemes)
+- Combining them in any compatible way
+- All with type safety
+
+**Example: Commitment Schemes**
+
+The commitment interface (`pkg/commitments/commitments.go:62-71`) separates concerns:
+
+```go
+type Scheme[
+  K Key, W Witness, M Message, C Commitment[C],
+  COM Committer[W, M, C], 
+  VF Verifier[W, M, C]
+] interface {
+  Name() Name
+  Committer(...CommitterOption) (COM, error)
+  Verifier(...VerifierOption) (VF, error)
+  Key() K
+}
+```
+
+This allows:
+- Independent committer and verifier implementations
+- Functional options for configuration
+- Multiple commitment schemes with the same interface
+- Higher-level protocols that work with any commitment scheme
+
+## Principle 3: Interface-Driven Design
+
+<Card title="The Interface Principle" icon="puzzle-piece">
+  We have made extensive use of interfaces to maximally cover future applications.
+</Card>
+
+### Why Interfaces?
+
+Interface-driven design provides:
+
+1. **Flexibility**: Swap implementations without changing protocol code
+2. **Extensibility**: Add new schemes that satisfy existing interfaces
+3. **Type Safety**: Compile-time checking with Go generics
+4. **Clear Contracts**: Explicit requirements for components
+5. **Testability**: Easy mocking and test implementations
+
+### Core Interface Examples
+
+#### Commitment Schemes Interface
+
+From `pkg/commitments/commitments.go`:
+
+<CodeGroup>
+```go Basic Types
+// Opaque type definitions
+type Key any
+type Message any  
+type Witness any
+type Commitment[C any] base.Equatable[C]
+```
+
+```go Committer Interface
+type Committer[W Witness, M Message, C Commitment[C]] interface {
+  // Sample fresh randomness and commit
+  Commit(message M, prng io.Reader) (C, W, error)
+  
+  // Commit with caller-supplied witness
+  CommitWithWitness(message M, W W) (C, error)
+}
+```
+
+```go Verifier Interface  
+type Verifier[W Witness, M Message, C Commitment[C]] interface {
+  // Check commitment against message and witness
+  Verify(commitment C, message M, witness W) error
+}
+```
+
+```go Complete Scheme
+type Scheme[
+  K Key, W Witness, M Message, C Commitment[C],
+  COM Committer[W, M, C],
+  VF Verifier[W, M, C]
+] interface {
+  Name() Name
+  Committer(...CommitterOption) (COM, error)
+  Verifier(...VerifierOption) (VF, error)  
+  Key() K
+}
+```
+</CodeGroup>
+
+**Key Features**:
+
+- Generic over all types (key, witness, message, commitment)
+- Functional options for configuration
+- Separation of committer and verifier
+- Homomorphic extensions available (see `HomomorphicScheme`)
+
+#### Encryption Schemes Interface
+
+From `pkg/encryption/encryption.go`:
+
+<CodeGroup>
+```go Core Types
+type PrivateKey[SK any] base.Equatable[SK]
+type PublicKey[PK any] interface {
+  base.Clonable[PK]
+  base.Hashable[PK]  
+}
+type Plaintext any
+type Ciphertext[C any] base.Equatable[C]
+```
+
+```go Key Generation
+type KeyGenerator[SK PrivateKey[SK], PK PublicKey[PK]] interface {
+  Generate(prng io.Reader) (SK, PK, error)
+}
+
+type ExtendedKeyGenerator[SK, PK] interface {
+  KeyGenerator[SK, PK]
+  GenerateWithSeed(ikm []byte) (SK, PK, error)
+}
+```
+
+```go Encryption
+type Encrypter[
+  PK PublicKey[PK], M Plaintext,
+  C Ciphertext[C], X any
+] interface {
+  Encrypt(plaintext M, receiver PK, prng io.Reader) 
+    (ciphertext C, nonceOrCapsuleEtc X, err error)
+}
+```
+
+```go Decryption
+type Decrypter[M Plaintext, C Ciphertext[C]] interface {
+  Decrypt(ciphertext C) (plaintext M, err error)
+}
+```
+
+```go Complete Scheme  
+type Scheme[
+  SK PrivateKey[SK], PK PublicKey[PK],
+  M Plaintext, C Ciphertext[C], N Nonce,
+  KG KeyGenerator[SK, PK],
+  ENC Encrypter[PK, M, C, N],
+  DEC Decrypter[M, C]
+] interface {
+  Name() Name
+  Keygen(...KeyGeneratorOption) (KG, error)
+  Encrypter(...EncrypterOption) (ENC, error)
+  Decrypter(SK, ...DecrypterOption) (DEC, error)
+}
+```
+</CodeGroup>
+
+**Key Features**:
+
+- Complete separation of key generation, encryption, and decryption
+- Support for extended features (seed-based keygen)
+- Homomorphic extensions with re-randomization (`ReRandomisableCiphertext`)
+- Shift operations for additively homomorphic schemes
+
+#### Hybrid Encryption (KEM/DEM)
+
+From `pkg/encryption/kemdem.go`:
+
+<CodeGroup>
+```go KEM Interface
+type KEM[PK PublicKey[PK], C Capsule] interface {
+  Encapsulate(receiver PK, prng io.Reader) 
+    (*SymmetricKey, C, error)
+  IsAuthenticated() bool
+}
+```
+
+```go DEM Interface
+type DEM[C Capsule] interface {
+  Decapsulate(capsule C) (*SymmetricKey, error)
+  IsAuthenticated() bool  
+}
+```
+
+```go Hybrid Scheme
+type HybridScheme[
+  SK PrivateKey[SK], PK PublicKey[PK],
+  M Plaintext, C Ciphertext[C], U Capsule,
+  KG KeyGenerator[SK, PK],
+  KM KEM[PK, U], DM DEM[U],
+  ENC HybridEncrypter[PK, M, C, U],
+  DEC HybridDecrypter[M, C]
+] interface {
+  Scheme[SK, PK, M, C, U, KG, ENC, DEC]
+  KEM(...KEMOption) (KM, error)
+  DEM(SK, ...DEMOption) (DM, error)
+}
+```
+</CodeGroup>
+
+**Key Features**:
+
+- Clean separation of key encapsulation and data encapsulation
+- Authentication flags for security properties
+- AEAD-based variants for standard symmetric encryption
+- Composability with any compatible KEM and DEM
+
+### Benefits of Interface-Driven Design
+
+<AccordionGroup>
+  <Accordion title="Protocol Flexibility" icon="arrows-split-up-and-left">
+    Higher-level protocols (threshold signatures, MPC) can be written against interfaces:
+    
+    ```go
+    func ThresholdSign[
+      C Commitment[C],
+      COM Committer[W, M, C]
+    ](com COM, ...) { ... }
+    ```
+    
+    This function works with **any** commitment scheme satisfying the interface.
+  </Accordion>
+  
+  <Accordion title="Easy Testing" icon="flask">
+    Interfaces enable test implementations:
+    
+    - Mock commitment schemes for unit tests
+    - In-memory transport for MPC protocols (see `pkg/network/testutils`)
+    - Controlled randomness for reproducible tests
+  </Accordion>
+  
+  <Accordion title="Future Extensions" icon="arrow-trend-up">
+    New implementations automatically work with existing code:
+    
+    - Add a new commitment scheme → works with all MPC protocols
+    - Add a new curve → works with all signature schemes
+    - Add a new compiler → works with all sigma protocols
+  </Accordion>
+  
+  <Accordion title="Type Safety" icon="shield-check">
+    Go generics provide compile-time checking:
+    
+    - Can't mix incompatible schemes
+    - Type parameters enforce relationships
+    - Errors caught at compile time, not runtime
+  </Accordion>
+</AccordionGroup>
+
+## Real-World Examples
+
+Let's see how these principles work together in practice:
+
+### Example 1: Building a Zero-Knowledge Proof
+
+<Steps>
+  <Step title="Choose Base Protocol">
+    Select a sigma protocol for your statement (e.g., discrete log proof from `pkg/proofs/dlog/`)
+  </Step>
+  
+  <Step title="Select Compiler">
+    Choose how to make it non-interactive based on your security model:
+    - Fiat-Shamir if Random Oracle Model is acceptable
+    - Fischlin for alternative assumptions
+    - Randomised Fischlin for different trade-offs
+  </Step>
+  
+  <Step title="Compose if Needed">
+    Combine multiple proofs:
+    - Use AND composition for multiple statements
+    - Use OR composition for one-of-many statements
+  </Step>
+</Steps>
+
+The **reusability principle** means you write the base protocol once. The **redundancy principle** gives you multiple compilers. The **interface principle** ensures they all work together.
+
+### Example 2: Implementing Threshold ECDSA
+
+<Steps>
+  <Step title="Assess Requirements">
+    Understand your security and performance requirements
+  </Step>
+  
+  <Step title="Choose Protocol">
+    Select between DKLs23 and Lindell17 based on:
+    - Security assumptions you're comfortable with
+    - Performance requirements
+    - Implementation complexity
+  </Step>
+  
+  <Step title="Choose DKLs23 Variant" defaultOpen>
+    If using DKLs23, select variant:
+    - With OT extensions for best performance
+    - Without OT extensions for simpler assumptions
+    - With base OT generation for self-contained operation
+  </Step>
+  
+  <Step title="Implement Network Layer">
+    Provide a `Delivery` implementation for your environment:
+    ```go
+    type Delivery interface {
+      Send(to PartyId, msg []byte) error
+      Receive() (from PartyId, msg []byte, error)
+      PartyId() PartyId
+      Quorum() Quorum
+    }
+    ```
+  </Step>
+</Steps>
+
+The **redundancy principle** provides multiple options. The **reusability principle** means the network layer works for all protocols. The **interface principle** keeps the networking separate from cryptography.
+
+### Example 3: Using Modular Arithmetic
+
+Multiple applications benefit from shared infrastructure:
+
+<Tabs>
+  <Tab title="Paillier Encryption">
+    ```go
+    // pkg/encryption/paillier/
+    // Uses pkg/base/nt/crt and pkg/base/nt/modular
+    // No Paillier-specific number theory
+    ```
+  </Tab>
+  
+  <Tab title="RSA Operations" >
+    ```go
+    // Future RSA signature scheme
+    // Reuses same CRT and modular infrastructure
+    // Benefits from existing optimizations and audit
+    ```
+  </Tab>
+  
+  <Tab title="Zero-Knowledge Proofs">
+    ```go  
+    // pkg/proofs/paillier/
+    // Proofs about Paillier ciphertexts
+    // Uses same number theory primitives
+    ```
+  </Tab>
+</Tabs>
+
+The **reusability principle** means one implementation serves all needs.
+
+## Design Patterns
+
+These principles lead to consistent design patterns throughout the library:
+
+### Functional Options Pattern
+
+```go
+type CommitterOption[COM, W, M, C] = func(COM) error
+
+func (s *Scheme) Committer(
+  opts ...CommitterOption[COM, W, M, C]
+) (COM, error) {
+  // Apply options for configuration
+}
+```
+
+**Benefits**: Flexible configuration without breaking API compatibility.
+
+### Separation of Concerns
+
+- Key generation separate from encryption
+- Committing separate from verification
+- Protocol logic separate from network transport
+- Cryptography separate from orchestration
+
+**Benefits**: Each component can be tested, audited, and optimized independently.
+
+### Layered Dependencies
+
+```
+Applications
+    ↓
+MPC Protocols (threshold signatures)
+    ↓  
+Cryptographic Primitives (encryption, commitments, proofs)
+    ↓
+Mathematical Foundation (curves, number theory)
+    ↓
+Constant-Time Implementations (numct, CGO)
+```
+
+**Benefits**: Changes at lower layers benefit everything above. Higher layers can assume lower layers are correct.
+
+## Conclusion
+
+The three principles work together:
+
+<Steps>
+  <Step title="Redundancy for Resilience">
+    Multiple implementations protect against unknown vulnerabilities in cutting-edge cryptography
+  </Step>
+  
+  <Step title="Reusability for Efficiency">
+    Modular components reduce code duplication and audit surface
+  </Step>
+  
+  <Step title="Interfaces for Flexibility">  
+    Abstract interfaces enable composition and future extensions
+  </Step>
+</Steps>
+
+Together, they create a library that is:
+- **Secure**: Multiple defenses against various threats
+- **Maintainable**: Clear separation of concerns
+- **Extensible**: Easy to add new protocols and schemes
+- **Auditable**: Reusable components reduce audit surface
+- **Future-proof**: Interfaces accommodate unknown future needs
+
+<Info>
+  These principles reflect a library designed by cryptographers, for cryptographers, operating at the frontier of cryptographic research.
+</Info>

@@ -1,0 +1,286 @@
+---
+title: Sigma Protocols
+description: Core sigma protocol interface and implementations for zero-knowledge proofs
+---
+
+## Overview
+
+Sigma protocols are three-round interactive proof systems that allow a prover to demonstrate knowledge of a witness for a statement without revealing the witness itself. The Bron Crypto library provides a generic interface for sigma protocols that can be composed and compiled into non-interactive proofs.
+
+## Protocol Structure
+
+A sigma protocol follows this interaction pattern:
+
+1. **Round 1 (Commitment)**: Prover computes commitment `a` and sends it to the verifier, storing internal state `s`
+2. **Round 2 (Challenge)**: Verifier randomly generates challenge `e` and sends it to the prover
+3. **Round 3 (Response)**: Prover computes response `z` using the witness and sends it to the verifier
+4. **Verification**: Verifier checks the validity of the transcript `(a, e, z)`
+
+## Core Types
+
+### Protocol Interface
+
+```go
+type Protocol[X Statement, W Witness, A Commitment, S State, Z Response] interface {
+    // Returns the protocol name
+    Name() Name
+    
+    // Computes the prover's commitment and internal state
+    ComputeProverCommitment(statement X, witness W) (A, S, error)
+    
+    // Computes the prover's response given the challenge
+    ComputeProverResponse(statement X, witness W, commitment A, state S, challenge ChallengeBytes) (Z, error)
+    
+    // Verifies the proof transcript
+    Verify(statement X, commitment A, challenge ChallengeBytes, response Z) error
+    
+    // Produces a simulated transcript without knowledge of the witness
+    // (used for honest-verifier zero-knowledge and OR composition)
+    RunSimulator(statement X, challenge ChallengeBytes) (A, Z, error)
+    
+    // Returns n for which protocol has n-special soundness
+    SpecialSoundness() uint
+    
+    // Returns the statistical soundness error (bits of security)
+    SoundnessError() uint
+    
+    // Returns the challenge length in bytes
+    GetChallengeBytesLength() int
+    
+    // Validates that the statement and witness are well-formed
+    ValidateStatement(statement X, witness W) error
+}
+```
+
+**Source**: `pkg/proofs/sigma/sigma.go:38-69`
+
+### Base Types
+
+```go
+// Name identifies a sigma protocol
+type Name string
+
+// Statement is the public statement type
+type Statement base.BytesLike
+
+// Witness is the secret witness type  
+type Witness base.BytesLike
+
+// Commitment is the prover's first message
+type Commitment base.BytesLike
+
+// State is the prover's internal state
+type State any
+
+// Response is the prover's final message
+type Response base.BytesLike
+
+// ChallengeBytes is the binary encoding of the challenge
+type ChallengeBytes []byte
+```
+
+**Source**: `pkg/proofs/sigma/sigma.go:18-36`
+
+## Interactive Protocol
+
+### Prover
+
+The `Prover` type implements the interactive prover side of the protocol.
+
+```go
+type Prover[X Statement, W Witness, A Commitment, S State, Z Response] struct {
+    // ... internal fields
+}
+```
+
+#### Creating a Prover
+
+```go
+func NewProver[X Statement, W Witness, A Commitment, S State, Z Response](
+    sessionID network.SID,
+    transcript transcripts.Transcript,
+    sigmaProtocol Protocol[X, W, A, S, Z],
+    statement X,
+    witness W,
+) (*Prover[X, W, A, S, Z], error)
+```
+
+Creates a new interactive prover. The sigma protocol must have soundness error at least `StatisticalSecurityBits` (80 bits) for interactive proofs.
+
+**Source**: `pkg/proofs/sigma/prover.go:23-46`
+
+#### Prover Methods
+
+```go
+// Round1 generates the prover's commitment
+func (p *Prover[X, W, A, S, Z]) Round1() (A, error)
+
+// Round3 generates the prover's response to the verifier's challenge
+func (p *Prover[X, W, A, S, Z]) Round3(challengeBytes []byte) (Z, error)
+```
+
+**Source**: `pkg/proofs/sigma/prover.go:49-88`
+
+### Verifier
+
+The `Verifier` type implements the interactive verifier side of the protocol.
+
+```go
+type Verifier[X Statement, W Witness, A Commitment, S State, Z Response] struct {
+    // ... internal fields
+}
+```
+
+#### Creating a Verifier
+
+```go
+func NewVerifier[X Statement, W Witness, A Commitment, S State, Z Response](
+    sessionID network.SID,
+    transcript transcripts.Transcript,
+    sigmaProtocol Protocol[X, W, A, S, Z],
+    statement X,
+    prng io.Reader,
+) (*Verifier[X, W, A, S, Z], error)
+```
+
+Creates a new interactive verifier. The `prng` is used to sample random challenges.
+
+**Source**: `pkg/proofs/sigma/verifier.go:23-46`
+
+#### Verifier Methods
+
+```go
+// Round2 samples a random challenge and sends it to the prover
+func (v *Verifier[X, W, A, S, Z]) Round2(commitment A) ([]byte, error)
+
+// Verify checks the prover's response
+func (v *Verifier[X, W, A, S, Z]) Verify(response Z) error
+```
+
+**Source**: `pkg/proofs/sigma/verifier.go:48-84`
+
+## Available Implementations
+
+The library provides several concrete sigma protocol implementations:
+
+### Schnorr Protocol
+
+**Package**: `pkg/proofs/dlog/schnorr`
+
+Proves knowledge of discrete logarithm: given statement `X = g^w`, prove knowledge of witness `w`.
+
+```go
+import "github.com/bronlabs/bron-crypto/pkg/proofs/dlog/schnorr"
+
+// Create Schnorr protocol for a curve
+protocol, err := schnorr.NewProtocol(generator, prng)
+
+// Create statement and witness
+statement := schnorr.NewStatement(publicKey)
+witness := schnorr.NewWitness(secretKey)
+```
+
+### Okamoto Protocol
+
+**Package**: `pkg/proofs/okamoto`
+
+Proves knowledge of a representation: given generators `h_1, ..., h_m` and public element `z`, prove knowledge of exponents `(x_1, ..., x_m)` such that `z = h_1^{x_1} * ... * h_m^{x_m}`.
+
+When `m = 2` with Pedersen generators `(g, h)`, this reduces to a proof of knowledge of opening of a Pedersen commitment `C = g^m * h^r`.
+
+```go
+import "github.com/bronlabs/bron-crypto/pkg/proofs/okamoto"
+
+// Create Okamoto protocol
+protocol, err := okamoto.NewProtocol(generators, prng)
+```
+
+### Paillier Protocols
+
+**Package**: `pkg/proofs/paillier`
+
+Provides various zero-knowledge proofs for Paillier cryptosystem:
+
+- **pailliern**: Proof of valid Paillier public key
+- **lp**: Proof of knowledge of plaintext
+- **lpdl**: Proof of knowledge of plaintext and discrete log relation
+- **nthroot**: Proof of nth root
+- **range**: Range proofs for encrypted values
+
+## Example: Interactive Proof
+
+```go
+import (
+    "crypto/rand"
+    "github.com/bronlabs/bron-crypto/pkg/base/curves/k256"
+    "github.com/bronlabs/bron-crypto/pkg/network"
+    "github.com/bronlabs/bron-crypto/pkg/proofs/dlog/schnorr"
+    "github.com/bronlabs/bron-crypto/pkg/transcripts/hagrid"
+)
+
+// Setup
+curve := k256.NewCurve()
+g := curve.Generator()
+field := curve.ScalarStructure()
+
+// Generate witness and statement
+secretKey, _ := field.Random(rand.Reader)
+publicKey := g.ScalarOp(secretKey)
+
+// Create protocol
+protocol, _ := schnorr.NewProtocol(g, rand.Reader)
+statement := schnorr.NewStatement(publicKey)
+witness := schnorr.NewWitness(secretKey)
+
+// Create session ID and transcripts
+var sessionID network.SID
+rand.Read(sessionID[:])
+proverTranscript := hagrid.NewTranscript("example")
+verifierTranscript := hagrid.NewTranscript("example")
+
+// Create prover and verifier
+prover, _ := sigma.NewProver(sessionID, proverTranscript, protocol, statement, witness)
+verifier, _ := sigma.NewVerifier(sessionID, verifierTranscript, protocol, statement, rand.Reader)
+
+// Round 1: Prover commitment
+commitment, _ := prover.Round1()
+
+// Round 2: Verifier challenge
+challenge, _ := verifier.Round2(commitment)
+
+// Round 3: Prover response
+response, _ := prover.Round3(challenge)
+
+// Verification
+err := verifier.Verify(response)
+if err != nil {
+    // Proof verification failed
+}
+```
+
+## Security Properties
+
+### Special Soundness
+
+A sigma protocol has **n-special soundness** if given n valid transcripts `(a, e_1, z_1), ..., (a, e_n, z_n)` with the same commitment but different challenges, a polynomial-time extractor can compute a valid witness.
+
+### Soundness Error
+
+The **soundness error** is the probability that a cheating prover can convince the verifier without knowing a valid witness. The library requires:
+
+- Interactive proofs: ≥ 80 bits (`StatisticalSecurityBits`)
+- Non-interactive proofs: ≥ 128 bits (`ComputationalSecurityBits`)
+
+### Honest-Verifier Zero-Knowledge
+
+The `RunSimulator` method enables **honest-verifier zero-knowledge** by producing transcripts that are statistically indistinguishable from real protocol executions, without knowing the witness. This is essential for OR composition.
+
+## Next Steps
+
+- [Compilers](/api/proofs/compilers) - Transform interactive protocols into non-interactive proofs
+- [Composition](/api/proofs/composition) - Combine protocols with AND/OR logic
+
+## References
+
+- Maurer's unifying framework for sigma protocols
+- CDS94: [Proofs that Yield Nothing But Their Validity or All Languages in NP Have Zero-Knowledge Proof Systems](https://link.springer.com/chapter/10.1007/3-540-48658-5_19)

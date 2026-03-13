@@ -1,0 +1,261 @@
+---
+title: Commitment Schemes
+description: Cryptographic commitment schemes with homomorphic properties
+---
+
+Bron Crypto provides a flexible framework for commitment schemes with support for both hash-based and algebraic commitments. The commitment interfaces support both standard and homomorphic operations.
+
+## Overview
+
+A commitment scheme allows a party to commit to a value while keeping it hidden, with the ability to reveal it later. Commitment schemes satisfy two key properties:
+
+- **Hiding**: The commitment reveals no information about the committed message
+- **Binding**: Once committed, the message cannot be changed
+
+## Core Interfaces
+
+### Scheme Interface
+
+All commitment schemes implement the `Scheme` interface:
+
+```go pkg/commitments/commitments.go
+type Scheme[K Key, W Witness, M Message, C Commitment[C], COM Committer[W, M, C], VF Verifier[W, M, C]] interface {
+    // Name returns the identifier of the commitment scheme.
+    Name() Name
+    // Committer returns a committer configured with the scheme.
+    Committer(...CommitterOption[COM, W, M, C]) (COM, error)
+    // Verifier returns a verifier compatible with commitments produced by the scheme.
+    Verifier(...VerifierOption[VF, W, M, C]) (VF, error)
+    // Key exposes the scheme key.
+    Key() K
+}
+```
+
+### Committer
+
+The `Committer` interface produces commitments:
+
+```go pkg/commitments/commitments.go
+type Committer[W Witness, M Message, C Commitment[C]] interface {
+    // Commit samples fresh randomness and commits to a message, returning the commitment and witness.
+    Commit(message M, prng io.Reader) (C, W, error)
+    // CommitWithWitness commits to a message using caller-supplied witness randomness.
+    CommitWithWitness(message M, W W) (C, error)
+}
+```
+
+### Verifier
+
+The `Verifier` interface checks commitments:
+
+```go pkg/commitments/commitments.go
+type Verifier[W Witness, M Message, C Commitment[C]] interface {
+    // Verify checks commitments against provided messages and witnesses.
+    Verify(commitment C, message M, witness W) error
+}
+```
+
+## Homomorphic Commitments
+
+Homomorphic commitment schemes support algebraic operations on committed values:
+
+```go pkg/commitments/commitments.go
+type HomomorphicScheme[
+    K Key,
+    W interface {
+        Witness
+        algebra.HomomorphicLike[W, WT]
+    }, WT algebra.GroupElement[WT],
+    M interface {
+        Message
+        algebra.HomomorphicLike[M, MT]
+    }, MT algebra.GroupElement[MT],
+    C interface {
+        Commitment[C]
+        algebra.HomomorphicLike[C, CT]
+        algebra.Actable[C, M]
+    }, CT algebra.GroupElement[CT],
+    CO Committer[W, M, C], VF Verifier[W, M, C],
+] Scheme[K, W, M, C, CO, VF]
+```
+
+Homomorphic commitments support:
+- **Addition**: `Commit(m1) + Commit(m2) = Commit(m1 + m2)`
+- **Scalar multiplication**: `scalar * Commit(m) = Commit(scalar * m)`
+
+### Re-randomization
+
+Commitments can be re-randomized to create a new commitment to the same value with a different witness:
+
+```go pkg/commitments/commitments.go
+type ReRandomisableCommitment[C Commitment[C], W Witness, K Key] interface {
+    Commitment[C]
+    // ReRandomiseWithWitness re-randomises an existing commitment using caller-supplied witness shift.
+    ReRandomiseWithWitness(K, W) (C, error)
+    // ReRandomise re-randomises an existing commitment using fresh randomness shift.
+    ReRandomise(K, io.Reader) (C, W, error)
+}
+```
+
+## Available Implementations
+
+### Pedersen Commitments
+
+Pedersen commitments are **perfectly hiding** and **computationally binding** commitments over prime-order groups.
+
+#### Creating a Pedersen Scheme
+
+```go
+import (
+    "crypto/rand"
+    "github.com/bronlabs/bron-crypto/pkg/commitments/pedersen"
+    "github.com/bronlabs/bron-crypto/pkg/base/curves/k256"
+)
+
+// Create a curve and generate a key
+curve := k256.NewCurve()
+key, err := pedersen.NewKey(curve, rand.Reader)
+if err != nil {
+    return err
+}
+
+// Create the scheme
+scheme, err := pedersen.NewScheme(key)
+if err != nil {
+    return err
+}
+```
+
+#### Committing to a Value
+
+```go
+// Create a committer
+committer, err := scheme.Committer()
+if err != nil {
+    return err
+}
+
+// Commit to a scalar value
+scalarField := curve.ScalarStructure()
+message, _ := scalarField.Random(rand.Reader)
+
+commitment, witness, err := committer.Commit(message, rand.Reader)
+if err != nil {
+    return err
+}
+```
+
+#### Verifying a Commitment
+
+```go
+// Create a verifier
+verifier, err := scheme.Verifier()
+if err != nil {
+    return err
+}
+
+// Verify the commitment
+err = verifier.Verify(commitment, message, witness)
+if err != nil {
+    // Verification failed
+    return err
+}
+```
+
+#### Homomorphic Operations
+
+```go
+// Commit to two values
+commitment1, witness1, _ := committer.Commit(message1, rand.Reader)
+commitment2, witness2, _ := committer.Commit(message2, rand.Reader)
+
+// Add commitments: Com(m1 + m2) = Com(m1) + Com(m2)
+sumCommitment := commitment1.Add(commitment2)
+sumMessage := message1.Add(message2)
+sumWitness := witness1.Add(witness2)
+
+// Verify the sum
+verifier.Verify(sumCommitment, sumMessage, sumWitness)
+```
+
+### Hash-Based Commitments
+
+Hash-based commitments use HMAC with Blake2b for statistically hiding commitments.
+
+```go
+import (
+    "github.com/bronlabs/bron-crypto/pkg/commitments/hash"
+    "github.com/bronlabs/bron-crypto/pkg/network"
+)
+
+// Create a key from CRS bytes
+sid := network.SID{/* session ID */}
+key, err := hash.NewKeyFromCRSBytes(sid, "commitment-domain", crsBytes...)
+if err != nil {
+    return err
+}
+
+// Create the scheme
+scheme, err := hash.NewScheme(key)
+if err != nil {
+    return err
+}
+
+// Commit to a message
+committer, _ := scheme.Committer()
+message := []byte("secret value")
+commitment, witness, err := committer.Commit(message, rand.Reader)
+```
+
+### IND-CPA-COM Commitments
+
+IND-CPA-COM provides commitments with IND-CPA security in multi-party protocols:
+
+```go
+import "github.com/bronlabs/bron-crypto/pkg/commitments/indcpacom"
+
+// Create from existing Pedersen key
+scheme, err := indcpacom.NewScheme(pedersenKey)
+if err != nil {
+    return err
+}
+
+// Use like standard commitments
+committer, _ := scheme.Committer()
+commitment, witness, err := committer.Commit(message, rand.Reader)
+```
+
+## Type Parameters
+
+The commitment interfaces use the following type parameters:
+
+- `K Key`: Configuration or Common Reference String (CRS) material
+- `W Witness`: Randomness used to hide the message (also called "opening" or "decommitment")
+- `M Message`: The plaintext value being committed
+- `C Commitment[C]`: The opaque commitment value
+
+## Security Considerations
+
+### Pedersen Commitments
+- **Perfectly hiding**: Commitments reveal no information about the message, even to computationally unbounded adversaries
+- **Computationally binding**: Changing the committed value requires solving the discrete logarithm problem
+- **Requires trusted setup**: The key generation must ensure no one knows the discrete log relationship between generators
+
+### Hash-Based Commitments
+- **Statistically hiding**: Commitments reveal negligible information about the message
+- **Computationally binding**: Binding relies on the security of Blake2b
+- **No trusted setup**: Key derivation is deterministic from public parameters
+
+## Best Practices
+
+1. **Use fresh randomness**: Always use a cryptographically secure random number generator
+2. **Protect witnesses**: The witness must be kept secret until the commitment is opened
+3. **Domain separation**: Use distinct domain separation tags for different protocols
+4. **Verification**: Always verify commitments before accepting them in protocols
+5. **Re-randomization**: Use re-randomization to break linkability between commitments when needed
+
+## Related
+
+- [Encryption Schemes](/primitives/encryption) - For encrypting messages instead of committing
+- [Zero-Knowledge Proofs](/primitives/proofs) - Often used with commitments in protocols
+- [Signature Schemes](/primitives/signatures) - For authenticating committed values

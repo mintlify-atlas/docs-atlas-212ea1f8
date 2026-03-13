@@ -1,0 +1,398 @@
+---
+title: Hashing
+description: Hash functions and message authentication codes
+---
+
+The hashing package provides cryptographic hash functions, HMACs, KMACs, and specialized hash functions for zero-knowledge proof systems.
+
+## Core Hash Functions
+
+### Hash
+
+Iteratively writes all inputs to a hash function and returns the result.
+
+```go
+func Hash[H hash.Hash](hashFunc func() H, xs ...[]byte) ([]byte, error)
+```
+
+<ParamField path="hashFunc" type="func() H">
+  Hash function constructor (e.g., sha256.New, blake2b.New256)
+</ParamField>
+
+<ParamField path="xs" type="...[]byte">
+  Variable number of byte slices to hash
+</ParamField>
+
+<ResponseField name="digest" type="[]byte">
+  The hash output
+</ResponseField>
+
+**Example:**
+```go
+digest, err := hashing.Hash(sha256.New, message1, message2, message3)
+```
+
+### HashIndexLengthPrefixed
+
+Hashes inputs after encoding each with its index and length prefix.
+
+```go
+func HashIndexLengthPrefixed[H hash.Hash](hashFunc func() H, xs ...[]byte) ([]byte, error)
+```
+
+<ParamField path="hashFunc" type="func() H">
+  Hash function constructor
+</ParamField>
+
+<ParamField path="xs" type="...[]byte">
+  Inputs to hash with domain separation
+</ParamField>
+
+<ResponseField name="digest" type="[]byte">
+  The hash output with collision-resistant encoding
+</ResponseField>
+
+This encoding ensures that different input sequences produce distinct hash inputs, preventing length extension and collision attacks.
+
+### HashChain
+
+Computes an iterated hash where each input is hashed with the previous output.
+
+```go
+func HashChain[H hash.Hash](hashFunc func() H, xs ...[]byte) ([]byte, error)
+```
+
+Iteratively computes H(previous || input) for each input, starting with a zero-initialized buffer.
+
+<ParamField path="hashFunc" type="func() H">
+  Hash function constructor
+</ParamField>
+
+<ParamField path="xs" type="...[]byte">
+  Inputs to chain hash
+</ParamField>
+
+<ResponseField name="digest" type="[]byte">
+  Final hash output after chaining all inputs
+</ResponseField>
+
+## Message Authentication Codes
+
+### Hmac
+
+Computes an HMAC over the given inputs.
+
+```go
+func Hmac[H hash.Hash](key []byte, hashFunc func() H, xs ...[]byte) ([]byte, error)
+```
+
+<ParamField path="key" type="[]byte">
+  Secret key for HMAC
+</ParamField>
+
+<ParamField path="hashFunc" type="func() H">
+  Underlying hash function (e.g., sha256.New)
+</ParamField>
+
+<ParamField path="xs" type="...[]byte">
+  Messages to authenticate
+</ParamField>
+
+<ResponseField name="mac" type="[]byte">
+  The HMAC authentication tag
+</ResponseField>
+
+### HmacIndexLengthPrefixed
+
+Computes an HMAC over inputs with index and length prefix encoding.
+
+```go
+func HmacIndexLengthPrefixed[H hash.Hash](key []byte, hashFunc func() H, xs ...[]byte) ([]byte, error)
+```
+
+Combines HMAC with domain separation to prevent cross-protocol attacks.
+
+### Kmac
+
+Computes a KMAC (Keccak Message Authentication Code) using cSHAKE.
+
+```go
+func Kmac(key, customizationString []byte, tagSize int, 
+    h func(key []byte, tagSize int, customizationString []byte) (*kmac.Kmac, error), 
+    xs ...[]byte) ([]byte, error)
+```
+
+<ParamField path="key" type="[]byte">
+  Secret key (must be at least tagSize/2 bytes for full security)
+</ParamField>
+
+<ParamField path="customizationString" type="[]byte">
+  Application-specific customization string
+</ParamField>
+
+<ParamField path="tagSize" type="int">
+  Output tag size in bytes
+</ParamField>
+
+<ParamField path="h" type="func">
+  KMAC constructor (kmac.NewKMAC128 or kmac.NewKMAC256)
+</ParamField>
+
+<ParamField path="xs" type="...[]byte">
+  Messages to authenticate
+</ParamField>
+
+<ResponseField name="tag" type="[]byte">
+  The KMAC authentication tag
+</ResponseField>
+
+### KmacIndexLengthPrefixed
+
+Computes a KMAC over inputs with index and length prefix encoding.
+
+```go
+func KmacIndexLengthPrefixed(key, customizationString []byte, tagSize int,
+    h func(key []byte, tagSize int, customizationString []byte) (*kmac.Kmac, error),
+    xs ...[]byte) ([]byte, error)
+```
+
+## KMAC Implementation
+
+Location: `pkg/hashing/kmac/`
+
+KMAC provides variable-output-length message authentication per NIST SP 800-185.
+
+### Kmac Type
+
+```go
+type Kmac struct { ... }
+```
+
+Implements `hash.Hash` interface for streaming KMAC computation.
+
+**NewKMAC128(key []byte, tagSize int, customizationString []byte) (*Kmac, error)**
+
+Creates a KMAC providing 128 bits of security.
+
+<ParamField path="key" type="[]byte">
+  Secret key (minimum 16 bytes for 128-bit security)
+</ParamField>
+
+<ParamField path="tagSize" type="int">
+  Output tag size in bytes (minimum 8 bytes)
+</ParamField>
+
+<ParamField path="customizationString" type="[]byte">
+  Application-specific customization (can be empty)
+</ParamField>
+
+**NewKMAC256(key []byte, tagSize int, customizationString []byte) (*Kmac, error)**
+
+Creates a KMAC providing 256 bits of security.
+
+<ParamField path="key" type="[]byte">
+  Secret key (minimum 32 bytes for 256-bit security)
+</ParamField>
+
+<ParamField path="tagSize" type="int">
+  Output tag size in bytes (minimum 8 bytes)
+</ParamField>
+
+<ParamField path="customizationString" type="[]byte">
+  Application-specific customization (can be empty)
+</ParamField>
+
+#### Methods
+
+**Write(p []byte) (n int, err error)**
+
+Absorbs data into the KMAC state.
+
+**Sum(b []byte) []byte**
+
+Finalizes the KMAC and appends the tag to b.
+
+**Reset()**
+
+Resets the KMAC to its initial state for reuse.
+
+**Size() int**
+
+Returns the tag size in bytes.
+
+**BlockSize() int**
+
+Returns the rate of the underlying cSHAKE in bytes.
+
+## Poseidon Hash
+
+Location: `pkg/hashing/poseidon/`
+
+Poseidon is a hash function optimized for zero-knowledge proof systems, operating over finite fields.
+
+### Poseidon Type
+
+```go
+type Poseidon struct { ... }
+```
+
+Implements `hash.Hash` and `hash.Cloner` for the Pallas base field.
+
+**NewKimchi() *Poseidon**
+
+Creates a Poseidon hasher with Kimchi parameters (Mina Protocol).
+
+<ResponseField name="hasher" type="*Poseidon">
+  Poseidon hasher configured for Mina Protocol
+</ResponseField>
+
+**NewLegacy() *Poseidon**
+
+Creates a Poseidon hasher with legacy parameters.
+
+<ResponseField name="hasher" type="*Poseidon">
+  Poseidon hasher with legacy configuration
+</ResponseField>
+
+#### Methods
+
+**Rate() int**
+
+Returns the rate of the sponge construction (number of field elements absorbed per permutation).
+
+**Update(xs ...*pasta.PallasBaseFieldElement)**
+
+Absorbs field elements into the sponge state.
+
+<ParamField path="xs" type="...*pasta.PallasBaseFieldElement">
+  Field elements to absorb
+</ParamField>
+
+**Digest() *pasta.PallasBaseFieldElement**
+
+Returns the current hash output as the first element of the state.
+
+<ResponseField name="digest" type="*pasta.PallasBaseFieldElement">
+  Hash output as a field element
+</ResponseField>
+
+**Write(data []byte) (n int, err error)**
+
+Implements `io.Writer` by converting bytes to field elements.
+
+<ParamField path="data" type="[]byte">
+  Data to hash (length must be multiple of 32 bytes)
+</ParamField>
+
+**CloneHasher() *Poseidon**
+
+Creates a deep copy of the hasher state.
+
+**Reset()**
+
+Resets the hasher to its initial state.
+
+**Size() int**
+
+Returns 32 (the number of bytes in a field element).
+
+**BlockSize() int**
+
+Returns 32 bytes.
+
+Poseidon properties:
+- **ZK-friendly**: Low multiplicative complexity
+- **Sponge construction**: Flexible input/output lengths
+- **Field-native**: Operates directly on field elements
+- **Mina compatible**: Kimchi variant matches Mina Protocol
+
+## BIP-340 Tagged Hash
+
+Location: `pkg/hashing/bip340/`
+
+BIP-340 style tagged hashing for domain separation.
+
+```go
+func TaggedHash(tag string, msgs ...[]byte) ([]byte, error)
+```
+
+Computes SHA256(SHA256(tag) || SHA256(tag) || data) per BIP-340.
+
+<ParamField path="tag" type="string">
+  Domain separation tag (e.g., "BIP0340/challenge")
+</ParamField>
+
+<ParamField path="msgs" type="...[]byte">
+  Messages to hash
+</ParamField>
+
+<ResponseField name="hash" type="[]byte">
+  32-byte tagged hash output
+</ResponseField>
+
+## Utility Functions
+
+### HashFuncTypeErase
+
+Converts a generic hash constructor to a non-generic one.
+
+```go
+func HashFuncTypeErase[H hash.Hash](hashFunc func() H) func() hash.Hash
+```
+
+<ParamField path="hashFunc" type="func() H">
+  Generic hash function constructor
+</ParamField>
+
+<ResponseField name="erased" type="func() hash.Hash">
+  Type-erased hash function constructor for use with crypto/hmac and similar packages
+</ResponseField>
+
+**Example:**
+```go
+// Use with crypto/hmac which requires func() hash.Hash
+hmacFunc := func() hash.Hash { 
+    return hmac.New(hashing.HashFuncTypeErase(sha256.New), key) 
+}
+```
+
+## Standard Library Compatibility
+
+All hash implementations in this package implement the standard `hash.Hash` interface:
+
+```go
+type Hash interface {
+    io.Writer
+    Sum(b []byte) []byte
+    Reset()
+    Size() int
+    BlockSize() int
+}
+```
+
+This ensures compatibility with standard library packages like:
+- `crypto/hmac`
+- `crypto/sha256`
+- `crypto/sha512`
+- `golang.org/x/crypto/blake2b`
+
+## Transcript Pattern
+
+For interactive protocols, use hash functions as transcripts:
+
+```go
+import "crypto/sha256"
+
+// Initialize transcript
+transcript := sha256.New()
+
+// Absorb protocol messages
+transcript.Write(commitment)
+transcript.Write(challenge)
+transcript.Write(response)
+
+// Extract final hash
+finalHash := transcript.Sum(nil)
+```
+
+For domain-separated transcripts, use `HashIndexLengthPrefixed` or tagged hashing.

@@ -1,0 +1,583 @@
+---
+title: "Number Theory"
+description: "Number theory primitives for cryptographic applications"
+---
+
+The `nt` (number theory) package provides foundational number-theoretic primitives including modular arithmetic, Chinese Remainder Theorem (CRT), constant-time operations, and prime generation.
+
+## Overview
+
+The package is organized into several submodules:
+
+- `nt` - Prime generation and Miller-Rabin testing
+- `nt/numct` - Constant-time big integers
+- `nt/modular` - Modular arithmetic with CRT optimization
+- `nt/crt` - Chinese Remainder Theorem operations
+- `nt/cardinal` - Cardinal numbers for representing orders
+- `nt/znstar` - Multiplicative group of integers modulo n
+
+## Prime Generation
+
+### Safe Primes
+
+Generate safe primes (p where p and (p-1)/2 are both prime):
+
+```go
+import (
+    "github.com/bronlabs/bron-crypto/pkg/base/nt"
+    "github.com/bronlabs/bron-crypto/pkg/base/nt/numct"
+)
+
+// Generate a safe prime of 2048 bits
+nat := numct.NatZero()
+p, err := nt.GenerateSafePrime(nat, 2048)
+if err != nil {
+    panic(err)
+}
+```
+
+### Safe Prime Pairs
+
+Generate two distinct safe primes:
+
+```go
+// Generate two 2048-bit safe primes
+nat := numct.NatZero()
+p, q, err := nt.GenerateSafePrimePair(nat, 2048)
+if err != nil {
+    panic(err)
+}
+```
+
+### Prime Pairs for RSA
+
+Generate prime pairs suitable for RSA:
+
+```go
+import (
+    "crypto/rand"
+    "github.com/bronlabs/bron-crypto/pkg/base/nt"
+    "github.com/bronlabs/bron-crypto/pkg/base/nt/numct"
+)
+
+nat := numct.NatZero()
+p, q, err := nt.GeneratePrimePair(nat, 2048, rand.Reader)
+if err != nil {
+    panic(err)
+}
+```
+
+### Miller-Rabin Testing
+
+Get the number of iterations needed for a given security level:
+
+```go
+// Get number of Miller-Rabin iterations for 2048-bit numbers
+checks := nt.MillerRabinChecks(2048)
+// Returns the number of iterations for ~128-bit security
+```
+
+### PrimeSamplable Interface
+
+Types that can sample primes implement this interface:
+
+```go
+type PrimeSamplable[E algebra.NatPlusLike[E]] interface {
+    FromBig(*big.Int) (E, error)
+}
+```
+
+## Constant-Time Integers
+
+The `numct` package provides constant-time big integer operations to prevent timing attacks.
+
+### Natural Numbers (Nat)
+
+#### Creation
+
+```go
+import "github.com/bronlabs/bron-crypto/pkg/base/nt/numct"
+
+// Create from constants
+zero := numct.NatZero()
+one := numct.NatOne()
+two := numct.NatTwo()
+
+// Create from uint64
+n := numct.NewNat(42)
+
+// Create from bytes (big-endian)
+data := []byte{0x01, 0x02, 0x03}
+n := numct.NewNatFromBytes(data)
+
+// Create from big.Int
+big := big.NewInt(12345)
+n := numct.NewNatFromBig(big, 128) // 128-bit capacity
+```
+
+#### Arithmetic Operations
+
+```go
+a := numct.NewNat(100)
+b := numct.NewNat(50)
+
+// Addition
+sum := new(numct.Nat)
+sum.Add(a, b)  // sum = 100 + 50 = 150
+
+// Subtraction (wrapping)
+diff := new(numct.Nat)
+diff.SubCap(a, b, -1)  // diff = 100 - 50 = 50
+
+// Multiplication
+prod := new(numct.Nat)
+prod.Mul(a, b)  // prod = 100 * 50 = 5000
+
+// Division
+quot := new(numct.Nat)
+rem := new(numct.Nat)
+ok := quot.EuclideanDiv(rem, a, b)  // quot = 2, rem = 0
+```
+
+#### Comparison Operations
+
+```go
+// All comparisons are constant-time
+isZero := n.IsZero()        // ct.Bool
+isOne := n.IsOne()          // ct.Bool  
+isOdd := n.IsOdd()          // ct.Bool
+isEven := n.IsEven()        // ct.Bool
+
+// Equality
+equal := a.Equal(b)         // ct.Bool
+
+// Comparison
+less := a.Cmp(b)            // ct.Choice (constant-time)
+```
+
+#### Bit Operations
+
+```go
+// Bit length
+bitLen := n.TrueLen()        // Actual bit length
+announcedLen := n.AnnouncedLen()  // Allocated capacity
+
+// Test bit
+bit := n.Bit(5)  // ct.Bool - test if bit 5 is set
+
+// Set bit
+n.SetBit(7, ct.True)  // Set bit 7
+```
+
+#### Serialization
+
+```go
+// To bytes (big-endian)
+bytes := n.Bytes()
+
+// From bytes
+n.SetBytes(bytes)
+
+// To/from big.Int
+bigInt := n.ToBig()
+n.SetBig(bigInt, 256)  // 256-bit capacity
+```
+
+### Signed Integers (Int)
+
+```go
+// Creation
+zero := numct.IntZero()
+one := numct.IntOne()
+neg := numct.NewInt(-42)
+
+// Arithmetic
+a := numct.NewInt(10)
+b := numct.NewInt(-5)
+
+sum := new(numct.Int)
+sum.Add(a, b)  // sum = 5
+
+prod := new(numct.Int)  
+prod.Mul(a, b)  // prod = -50
+
+// Absolute value
+abs := new(numct.Int)
+abs.Abs(b)  // abs = 5
+
+// Negation
+neg := new(numct.Int)
+neg.Neg(a)  // neg = -10
+
+// Sign test
+isNeg := a.IsNegative()  // ct.Bool
+```
+
+### Modulus
+
+The `Modulus` type provides modular arithmetic operations:
+
+```go
+// Create modulus
+p := numct.NewNat(17)
+mod, ok := numct.NewModulus(p)
+if ok == ct.False {
+    panic("invalid modulus")
+}
+
+// Modular reduction
+a := numct.NewNat(100)
+r := new(numct.Nat)
+mod.Mod(r, a)  // r = 100 mod 17 = 15
+
+// Modular addition
+b := numct.NewNat(20)
+sum := new(numct.Nat)
+mod.ModAdd(sum, a, b)  // sum = (100 + 20) mod 17 = 1
+
+// Modular multiplication  
+prod := new(numct.Nat)
+mod.ModMul(prod, a, b)  // prod = (100 * 20) mod 17 = 5
+
+// Modular inverse
+inv := new(numct.Nat)
+ok = mod.ModInv(inv, a)  // inv = 100^(-1) mod 17
+
+// Modular exponentiation
+exp := numct.NewNat(3)
+result := new(numct.Nat)
+mod.ModExp(result, a, exp)  // result = 100^3 mod 17
+```
+
+## Chinese Remainder Theorem (CRT)
+
+The `crt` package provides efficient CRT operations for modular arithmetic with composite moduli.
+
+### Basic CRT
+
+Recombine residues modulo p and q:
+
+```go
+import "github.com/bronlabs/bron-crypto/pkg/base/nt/crt"
+
+p := numct.NewNat(17)
+q := numct.NewNat(13)
+
+mp := numct.NewNat(5)  // value mod p
+mq := numct.NewNat(7)  // value mod q
+
+// One-shot recombination
+result, ok := crt.Recombine(mp, mq, p, q)
+// result = m mod (p*q) where m ≡ 5 (mod 17) and m ≡ 7 (mod 13)
+```
+
+### Precomputed CRT Parameters
+
+For repeated operations, precompute parameters:
+
+```go
+// Precompute CRT parameters
+params, ok := crt.Precompute(p, q)
+if ok == ct.False {
+    panic("p and q must be coprime")
+}
+
+// Recombine using precomputed parameters
+result := params.Recombine(mp, mq)
+```
+
+### Extended CRT Parameters
+
+Include modulus and decomposition operations:
+
+```go
+// Create extended parameters
+paramsExt, ok := crt.PrecomputePairExtended(p, q)
+
+// Get the modulus N = p * q
+modulus := paramsExt.Modulus()
+
+// Decompose m into (m mod p, m mod q)
+m := numct.NewNat(12345)
+mp, mq := paramsExt.Decompose(modulus)
+
+// Recombine
+recovered := paramsExt.Recombine(mp, mq)
+```
+
+### CRT Parameters Structure
+
+```go
+type Params struct {
+    P    *numct.Modulus  // Modulus p
+    QNat *numct.Nat      // Modulus q as Nat
+    QInv *numct.Nat      // q^(-1) mod p (precomputed)
+    Cap  int             // Capacity for results
+}
+
+type ParamsExtended struct {
+    Params
+    PNat *numct.Nat      // Modulus p as Nat
+    Q    *numct.Modulus  // Modulus q
+    M    *numct.Modulus  // Product modulus N = p*q
+}
+```
+
+## Modular Arithmetic
+
+The `modular` package provides high-level modular arithmetic with CRT optimization.
+
+### Arithmetic Interface
+
+```go
+type Arithmetic interface {
+    // Get modulus
+    Modulus() *numct.Modulus
+    
+    // Get multiplicative order φ(n)
+    MultiplicativeOrder() algebra.Cardinal
+    
+    // Modular operations
+    ModMul(out, a, b *numct.Nat)
+    ModDiv(out, a, b *numct.Nat) ct.Bool
+    ModExp(out, base, exp *numct.Nat)
+    ModExpI(out, base *numct.Nat, exp *numct.Int)
+    ModInv(out, a *numct.Nat) ct.Bool
+    
+    // Multi-base exponentiation
+    MultiBaseExp(out []*numct.Nat, bases []*numct.Nat, exp *numct.Nat)
+}
+```
+
+### Odd Prime Factors
+
+Modular arithmetic modulo N = p·q where p, q are distinct odd primes:
+
+```go
+import "github.com/bronlabs/bron-crypto/pkg/base/nt/modular"
+
+// Create from two odd primes
+p := numct.NewNat(17)
+q := numct.NewNat(19)
+
+arith, ok := modular.NewOddPrimeFactors(p, q)
+if ok == ct.False {
+    panic("invalid primes")
+}
+
+// Get modulus N = p * q = 323
+N := arith.Modulus()
+
+// Get φ(N) = (p-1)(q-1) = 16 * 18 = 288
+phi := arith.MultiplicativeOrder()
+
+// Modular multiplication using CRT
+a := numct.NewNat(100)
+b := numct.NewNat(200)
+result := new(numct.Nat)
+arith.ModMul(result, a, b)  // (100 * 200) mod 323
+
+// Modular exponentiation
+base := numct.NewNat(5)
+exp := numct.NewNat(100)
+pow := new(numct.Nat)
+arith.ModExp(pow, base, exp)  // 5^100 mod 323
+
+// Modular inverse
+inv := new(numct.Nat)
+ok = arith.ModInv(inv, a)  // 100^(-1) mod 323
+```
+
+### CRT-Accelerated Operations
+
+The `OddPrimeFactors` type uses CRT to speed up operations:
+
+```go
+type OddPrimeFactors struct {
+    Params *crt.ParamsExtended  // CRT parameters
+    N      *numct.Modulus       // Modulus N = p*q
+    PhiP   *numct.Modulus       // φ(p) = p - 1  
+    PhiQ   *numct.Modulus       // φ(q) = q - 1
+    Phi    *numct.Modulus       // φ(N) = (p-1)(q-1)
+}
+```
+
+**How CRT speeds up operations:**
+
+1. Decompose inputs: `a mod N → (a mod p, a mod q)`
+2. Compute in parallel: `f(a,b) mod p` and `f(a,b) mod q`
+3. Recombine results using CRT
+
+This is faster when p and q are roughly half the size of N.
+
+## Cardinal Numbers
+
+The `cardinal` package represents orders of algebraic structures:
+
+```go
+import "github.com/bronlabs/bron-crypto/pkg/base/nt/cardinal"
+
+// Create from uint64
+c := cardinal.New(12345)
+
+// Create from big.Int
+big := big.NewInt(987654321)
+c := cardinal.NewFromBig(big)
+
+// Create from Nat/Modulus
+nat := numct.NewNat(42)
+c := cardinal.NewFromNumeric(nat)
+
+// Get value
+bigInt := c.ToBig()
+bytes := c.Bytes()
+```
+
+## Usage Examples
+
+### RSA Key Generation
+
+```go
+func generateRSAKey(bits uint) (*numct.Nat, *numct.Nat, *numct.Nat) {
+    // Generate two primes
+    nat := numct.NatZero()
+    p, q, err := nt.GeneratePrimePair(nat, bits, rand.Reader)
+    if err != nil {
+        panic(err)
+    }
+    
+    // Compute N = p * q
+    N := new(numct.Nat)
+    N.Mul(p, q)
+    
+    // Compute φ(N) = (p-1)(q-1)
+    phi := new(numct.Nat)
+    p1 := p.Clone()
+    p1.Decrement()
+    q1 := q.Clone()
+    q1.Decrement()
+    phi.Mul(p1, q1)
+    
+    // Public exponent e = 65537
+    e := numct.NewNat(65537)
+    
+    // Compute private exponent d = e^(-1) mod φ(N)
+    phiMod, _ := numct.NewModulus(phi)
+    d := new(numct.Nat)
+    ok := phiMod.ModInv(d, e)
+    if ok == ct.False {
+        panic("e is not invertible")
+    }
+    
+    return N, e, d
+}
+```
+
+### Efficient Modular Exponentiation with CRT
+
+```go
+func rsaDecrypt(c, d, p, q *numct.Nat) *numct.Nat {
+    // Create CRT-accelerated arithmetic
+    arith, ok := modular.NewOddPrimeFactors(p, q)
+    if ok == ct.False {
+        panic("invalid factors")
+    }
+    
+    // Compute m = c^d mod N using CRT
+    // This is much faster than direct exponentiation
+    m := new(numct.Nat)
+    arith.ModExp(m, c, d)
+    
+    return m
+}
+```
+
+### Constant-Time Comparison
+
+```go
+func compareSecrets(a, b []byte) bool {
+    na := numct.NewNatFromBytes(a)
+    nb := numct.NewNatFromBytes(b)
+    
+    // Constant-time equality check
+    equal := na.Equal(nb)
+    
+    // Convert ct.Bool to bool
+    return equal == ct.True
+}
+```
+
+### Modular Square Roots
+
+```go
+import "github.com/bronlabs/bron-crypto/pkg/base/nt/modular"
+
+func tonelliShanks(a, p *numct.Nat) (*numct.Nat, bool) {
+    // Check if a is a quadratic residue mod p
+    ok := modular.IsSquare(a, p)
+    if ok == ct.False {
+        return nil, false
+    }
+    
+    // Compute square root
+    sqrt := modular.ModSqrt(a, p)
+    return sqrt, true
+}
+```
+
+## Security Considerations
+
+### Constant-Time Operations
+
+All `numct` operations are constant-time to prevent timing attacks:
+
+```go
+// ✓ GOOD: Constant-time comparison
+equal := a.Equal(b)  // Always takes same time
+
+// ✗ BAD: Variable-time comparison  
+if a.ToBig().Cmp(b.ToBig()) == 0 {  // Timing leak!
+    // ...
+}
+```
+
+### Secure Random Generation
+
+Always use `crypto/rand` for cryptographic operations:
+
+```go
+import "crypto/rand"
+
+// ✓ GOOD: Cryptographically secure
+p, q, err := nt.GeneratePrimePair(nat, 2048, rand.Reader)
+
+// ✗ BAD: Predictable
+p, q, err := nt.GeneratePrimePair(nat, 2048, mathRand.New(...))
+```
+
+### Prime Testing
+
+Use sufficient Miller-Rabin iterations:
+
+```go
+// Get recommended number of iterations
+checks := nt.MillerRabinChecks(bits)
+
+// Test primality
+if p.ProbablyPrime(checks) {
+    // p is prime with high probability
+}
+```
+
+## Performance Tips
+
+1. **Precompute CRT parameters** for repeated operations
+2. **Use CRT** when working with composite moduli N = p·q
+3. **Reuse allocations** instead of creating new Nats
+4. **Use parallel decomposition** for large CRT operations
+5. **Choose capacity carefully** to avoid reallocations
+
+## Related Modules
+
+- [Algebra](/api/base/algebra) - Algebraic structures and groups
+- [Curves](/api/base/curves) - Elliptic curves using finite fields

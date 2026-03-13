@@ -1,0 +1,624 @@
+---
+title: Threshold ECDSA
+description: DKLs23 and Lindell17 threshold ECDSA signing protocols
+---
+
+## Overview
+
+Bron Crypto implements two threshold ECDSA protocols, providing multiple options for different security models and performance requirements. These protocols enable threshold signing compatible with Bitcoin, Ethereum, and other ECDSA-based systems.
+
+<Note>
+  Package path: `github.com/bronlabs/bron-crypto/pkg/mpc/tsig/tecdsa`
+</Note>
+
+## Supported Protocols
+
+<CardGroup cols={2}>
+  <Card title="DKLs23" icon="sparkles">
+    **Modern, recommended protocol**
+    
+    [Paper: eprint.iacr.org/2023/765](https://eprint.iacr.org/2023/765)
+    
+    Three implementation variants with different OT strategies
+  </Card>
+  <Card title="Lindell17" icon="landmark">
+    **Classic protocol**
+    
+    [Paper: eprint.iacr.org/2017/552](https://eprint.iacr.org/2017/552)
+    
+    Well-studied, production-ready implementation
+  </Card>
+</CardGroup>
+
+## DKLs23 Protocol
+
+The DKLs23 protocol is the recommended modern approach for threshold ECDSA. It provides improved efficiency and security compared to earlier protocols.
+
+### Package Structure
+
+```
+pkg/mpc/tsig/tecdsa/dkls23/
+├── dkls23.go                    # Core types and aggregation
+├── keygen/
+│   ├── dkg/                     # Distributed key generation
+│   └── trusted_dealer/          # Trusted dealer key generation
+└── signing/
+    └── interactive/
+        ├── sign/                # Variant 1: Generate base OT during signing
+        ├── sign_bbot/           # Variant 2: Without OT extensions
+        └── sign_softspoken/     # Variant 3: Compatible with paper (OT extensions)
+```
+
+### Three Variants
+
+DKLs23 provides **three implementation variants** that differ in their oblivious transfer (OT) strategy:
+
+<AccordionGroup>
+  <Accordion title="Variant 1: sign (Base OT During Signing)" icon="1">
+    **Package:** `github.com/bronlabs/bron-crypto/pkg/mpc/tsig/tecdsa/dkls23/signing/interactive/sign`
+    
+    **Strategy:** Generates base OT during the signing protocol
+    
+    **Characteristics:**
+    - No preprocessing required
+    - Slightly higher latency per signature
+    - Simpler setup
+    - Good for infrequent signing
+    
+    **Use case:** Systems where signing sessions are infrequent or unpredictable
+  </Accordion>
+  
+  <Accordion title="Variant 2: sign_bbot (Without OT Extensions)" icon="2">
+    **Package:** `github.com/bronlabs/bron-crypto/pkg/mpc/tsig/tecdsa/dkls23/signing/interactive/sign_bbot`
+    
+    **Strategy:** Uses BBOT (Batched Base OT) multiplication without OT extensions
+    
+    **Characteristics:**
+    - Lower communication complexity
+    - No OT extension overhead
+    - Different security/performance tradeoffs
+    - Uses elliptic curve-based base OT
+    
+    **Use case:** Scenarios where OT extension overhead is undesirable
+  </Accordion>
+  
+  <Accordion title="Variant 3: sign_softspoken (Paper-Compatible)" icon="3">
+    **Package:** `github.com/bronlabs/bron-crypto/pkg/mpc/tsig/tecdsa/dkls23/signing/interactive/sign_softspoken`
+    
+    **Strategy:** Uses SoftSpoken OT extensions (compatible with the DKLs23 paper)
+    
+    **Characteristics:**
+    - Matches the paper specification
+    - Efficient for multiple signatures
+    - Requires OT extension setup
+    - Best performance for bulk signing
+    
+    **Use case:** High-throughput signing, matches academic specification
+  </Accordion>
+</AccordionGroup>
+
+<Note>
+  **Which variant should I use?**
+  
+  - **High throughput:** Use `sign_softspoken` for best performance with many signatures
+  - **Simple setup:** Use `sign` for straightforward implementation without preprocessing
+  - **Special requirements:** Use `sign_bbot` when OT extensions are problematic
+</Note>
+
+### Core Types
+
+<ResponseField name="PartialSignature[P, B, S]" type="struct">
+  Holds a partial ECDSA signature from one party.
+  
+  **Fields:**
+  - `r`: Point on the curve (R value)
+  - `u`: Scalar field element
+  - `w`: Scalar field element
+  
+  **Location:** `pkg/mpc/tsig/tecdsa/dkls23/dkls23.go:14`
+</ResponseField>
+
+<ResponseField name="Shard[P, B, S]" type="alias">
+  A party's secret key share for threshold ECDSA signing.
+  
+  Contains:
+  - Secret share value
+  - Verification vector
+  - Access structure
+  - Public key
+</ResponseField>
+
+### Key Generation
+
+<Tabs>
+  <Tab title="Distributed (DKG)">
+    ```go
+    import (
+        "github.com/bronlabs/bron-crypto/pkg/mpc/tsig/tecdsa/dkls23/keygen/dkg"
+    )
+    
+    // Create shard from DKG output
+    func CreateShardFromDKG(
+        dkgOutput *gennaro.DKGOutput[P, S],
+    ) (*tecdsa.Shard[P, B, S], error) {
+        shard, err := dkg.NewShard(dkgOutput)
+        if err != nil {
+            return nil, err
+        }
+        return shard, nil
+    }
+    ```
+  </Tab>
+  
+  <Tab title="Trusted Dealer">
+    ```go
+    import (
+        "github.com/bronlabs/bron-crypto/pkg/mpc/tsig/tecdsa/dkls23/keygen/trusted_dealer"
+    )
+    
+    // Create shards from a trusted dealer
+    func CreateShardsFromDealer(
+        suite *ecdsa.Suite[P, B, S],
+        threshold int,
+        parties []sharing.ID,
+    ) ([]*tecdsa.Shard[P, B, S], error) {
+        shards, err := trusted_dealer.GenerateShards(
+            suite,
+            threshold,
+            parties,
+        )
+        if err != nil {
+            return nil, err
+        }
+        return shards, nil
+    }
+    ```
+  </Tab>
+</Tabs>
+
+### Signing with DKLs23
+
+All three variants follow a similar API pattern:
+
+<CodeGroup>
+```go Variant 1: sign (Generate Base OT)
+package main
+
+import (
+    "crypto/rand"
+    
+    "github.com/bronlabs/bron-crypto/pkg/mpc/session"
+    "github.com/bronlabs/bron-crypto/pkg/mpc/tsig/tecdsa"
+    "github.com/bronlabs/bron-crypto/pkg/mpc/tsig/tecdsa/dkls23/signing/interactive/sign"
+    "github.com/bronlabs/bron-crypto/pkg/signatures/ecdsa"
+)
+
+func SignWithBaseOT(
+    ctx *session.Context,
+    suite *ecdsa.Suite[P, B, S],
+    shard *tecdsa.Shard[P, B, S],
+    message []byte,
+) error {
+    // Create cosigner that generates base OT during signing
+    cosigner, err := sign.NewCosigner(ctx, suite, shard, rand.Reader)
+    if err != nil {
+        return err
+    }
+    
+    // Execute signing protocol rounds
+    // (networking code omitted)
+    
+    return nil
+}
+```
+
+```go Variant 2: sign_bbot (Without Extensions)
+package main
+
+import (
+    "crypto/rand"
+    
+    "github.com/bronlabs/bron-crypto/pkg/mpc/tsig/tecdsa/dkls23/signing/interactive/sign_bbot"
+)
+
+func SignWithBBOT(
+    ctx *session.Context,
+    suite *ecdsa.Suite[P, B, S],
+    shard *tecdsa.Shard[P, B, S],
+    message []byte,
+) error {
+    // Create cosigner using BBOT multiplication
+    cosigner, err := sign_bbot.NewCosigner(ctx, suite, shard, rand.Reader)
+    if err != nil {
+        return err
+    }
+    
+    // Execute signing protocol
+    // (networking code omitted)
+    
+    return nil
+}
+```
+
+```go Variant 3: sign_softspoken (Paper-Compatible)
+package main
+
+import (
+    "crypto/rand"
+    
+    "github.com/bronlabs/bron-crypto/pkg/mpc/tsig/tecdsa/dkls23/signing/interactive/sign_softspoken"
+)
+
+func SignWithSoftSpoken(
+    ctx *session.Context,
+    suite *ecdsa.Suite[P, B, S],
+    shard *tecdsa.Shard[P, B, S],
+    message []byte,
+) error {
+    // Create cosigner using SoftSpoken OT extensions
+    cosigner, err := sign_softspoken.NewCosigner(
+        ctx,
+        suite,
+        shard,
+        rand.Reader,
+    )
+    if err != nil {
+        return err
+    }
+    
+    // Execute signing protocol with OT extensions
+    // (networking code omitted)
+    
+    return nil
+}
+```
+</CodeGroup>
+
+### Aggregation
+
+Combine partial signatures into a final ECDSA signature:
+
+```go
+import (
+    "github.com/bronlabs/bron-crypto/pkg/mpc/tsig/tecdsa/dkls23"
+    "github.com/bronlabs/bron-crypto/pkg/signatures/ecdsa"
+)
+
+// Aggregate partial signatures into final ECDSA signature
+func AggregatePartialSignatures(
+    suite *ecdsa.Suite[P, B, S],
+    publicKey *ecdsa.PublicKey[P, B, S],
+    message []byte,
+    partialSigs []*dkls23.PartialSignature[P, B, S],
+) (*ecdsa.Signature[S], error) {
+    signature, err := dkls23.Aggregate(
+        suite,
+        publicKey,
+        message,
+        partialSigs...,
+    )
+    if err != nil {
+        return nil, err
+    }
+    
+    // Signature is automatically:
+    // - Normalized to low-s form
+    // - Verified before returning
+    // - Includes recovery ID
+    
+    return signature, nil
+}
+```
+
+See `pkg/mpc/tsig/tecdsa/dkls23/dkls23.go:68` for the `Aggregate` function.
+
+<Note>
+  The `Aggregate` function automatically:
+  - Normalizes signatures to low-s form (required by Bitcoin)
+  - Computes the recovery ID (needed by Ethereum)
+  - Verifies the final signature before returning
+</Note>
+
+## Lindell17 Protocol
+
+The Lindell17 protocol is a well-studied, production-ready threshold ECDSA implementation.
+
+<Card title="Lindell17 Paper" icon="file-pdf" href="https://eprint.iacr.org/2017/552">
+  **Fast Secure Two-Party ECDSA Signing**
+  
+  Yehuda Lindell, 2017
+  
+  Extended for threshold settings
+</Card>
+
+### Package Structure
+
+```
+pkg/mpc/tsig/tecdsa/lindell17/
+├── keygen/
+│   ├── dkg/                     # Distributed key generation
+│   └── trusted_dealer/          # Trusted dealer option
+└── signing/                      # Interactive signing protocol
+```
+
+### Key Generation
+
+Similar to DKLs23, Lindell17 supports both DKG and trusted dealer:
+
+```go
+import (
+    "github.com/bronlabs/bron-crypto/pkg/mpc/tsig/tecdsa/lindell17/keygen/dkg"
+)
+
+// Create shard from DKG output
+func CreateLindell17Shard(
+    dkgOutput *gennaro.DKGOutput[P, S],
+) (*tecdsa.Shard[P, B, S], error) {
+    shard, err := dkg.NewShard(dkgOutput)
+    if err != nil {
+        return nil, err
+    }
+    return shard, nil
+}
+```
+
+### Signing Protocol
+
+Lindell17 uses a different signing protocol with its own round structure:
+
+```go
+import (
+    "crypto/rand"
+    
+    "github.com/bronlabs/bron-crypto/pkg/mpc/tsig/tecdsa/lindell17/signing"
+)
+
+func SignWithLindell17(
+    ctx *session.Context,
+    suite *ecdsa.Suite[P, B, S],
+    shard *tecdsa.Shard[P, B, S],
+    message []byte,
+) error {
+    // Create participant for Lindell17 signing
+    participant, err := signing.NewParticipant(
+        ctx,
+        suite,
+        shard,
+        rand.Reader,
+    )
+    if err != nil {
+        return err
+    }
+    
+    // Execute Lindell17 signing rounds
+    // (networking code omitted)
+    
+    return nil
+}
+```
+
+## Protocol Comparison
+
+<Tabs>
+  <Tab title="Performance">
+    | Protocol | Rounds | Communication | Computation |
+    |----------|--------|---------------|-------------|
+    | **DKLs23 (sign)** | ~6-8 | Medium | Medium |
+    | **DKLs23 (sign_bbot)** | ~6-8 | Low | Medium |
+    | **DKLs23 (sign_softspoken)** | ~6-8 | Medium | Low |
+    | **Lindell17** | ~8-10 | Medium | High |
+    
+    <Note>
+      DKLs23 is generally faster and more efficient than Lindell17.
+    </Note>
+  </Tab>
+  
+  <Tab title="Security">
+    | Feature | DKLs23 | Lindell17 |
+    |---------|--------|----------|
+    | **Security Model** | Malicious | Malicious |
+    | **Identifiable Abort** | Yes | Yes |
+    | **UC Security** | Yes | Yes |
+    | **Audited** | ✅ | ✅ |
+    
+    Both protocols have been audited by Trail of Bits.
+  </Tab>
+  
+  <Tab title="Compatibility">
+    Both protocols produce standard ECDSA signatures compatible with:
+    
+    - Bitcoin (secp256k1)
+    - Ethereum (secp256k1)
+    - NIST curves (P-256, P-384, P-521)
+    - Any ECDSA-based system
+    
+    Signatures are indistinguishable from standard ECDSA signatures.
+  </Tab>
+</Tabs>
+
+## Complete Example
+
+<CodeGroup>
+```go Example: Bitcoin Threshold Signing with DKLs23
+package main
+
+import (
+    "crypto/rand"
+    "fmt"
+    
+    "github.com/bronlabs/bron-crypto/pkg/base/curves/k256"
+    "github.com/bronlabs/bron-crypto/pkg/mpc/session"
+    "github.com/bronlabs/bron-crypto/pkg/mpc/tsig/tecdsa"
+    "github.com/bronlabs/bron-crypto/pkg/mpc/tsig/tecdsa/dkls23"
+    "github.com/bronlabs/bron-crypto/pkg/mpc/tsig/tecdsa/dkls23/keygen/dkg"
+    "github.com/bronlabs/bron-crypto/pkg/mpc/tsig/tecdsa/dkls23/signing/interactive/sign_softspoken"
+    "github.com/bronlabs/bron-crypto/pkg/signatures/ecdsa"
+)
+
+func BitcoinThresholdSign() error {
+    // Setup ECDSA suite for secp256k1 (Bitcoin curve)
+    suite, err := ecdsa.NewSuite(
+        k256.NewK256(),
+        nil, // Non-deterministic (nil = random nonce)
+    )
+    if err != nil {
+        return err
+    }
+    
+    // Assume DKG completed, create shard
+    var dkgOutput *gennaro.DKGOutput[k256.Point, k256.Scalar]
+    shard, err := dkg.NewShard(dkgOutput)
+    if err != nil {
+        return fmt.Errorf("failed to create shard: %w", err)
+    }
+    
+    // Create session context
+    ctx := session.NewContext(sessionID, partyID, quorum, transcript)
+    
+    // Create cosigner using SoftSpoken variant
+    cosigner, err := sign_softspoken.NewCosigner(
+        ctx,
+        suite,
+        shard,
+        rand.Reader,
+    )
+    if err != nil {
+        return fmt.Errorf("failed to create cosigner: %w", err)
+    }
+    
+    // Message to sign (e.g., Bitcoin transaction hash)
+    message := []byte("transaction_hash_here")
+    
+    // Execute signing protocol
+    // ... (networking code to coordinate rounds)
+    
+    // Each party produces partial signature
+    var partialSig *dkls23.PartialSignature[k256.Point, k256.BaseField, k256.Scalar]
+    
+    // Aggregator combines partial signatures
+    partialSigs := []*dkls23.PartialSignature[k256.Point, k256.BaseField, k256.Scalar]{
+        partialSig1,
+        partialSig2,
+        partialSig3,
+    }
+    
+    signature, err := dkls23.Aggregate(
+        suite,
+        shard.PublicKey(),
+        message,
+        partialSigs...,
+    )
+    if err != nil {
+        return fmt.Errorf("aggregation failed: %w", err)
+    }
+    
+    // Signature is ready for Bitcoin network
+    // - Normalized to low-s form (BIP 146)
+    // - Includes recovery ID
+    fmt.Printf("Signature: r=%x, s=%x, v=%d\n",
+        signature.R().Bytes(),
+        signature.S().Bytes(),
+        signature.RecoveryID(),
+    )
+    
+    return nil
+}
+```
+</CodeGroup>
+
+## API Reference
+
+### Package: `dkls23`
+
+<ResponseField name="NewPartialSignature" type="function">
+  Creates a new partial signature.
+  
+  **Parameters:**
+  - `r`: Point on curve (R value)
+  - `u`: Scalar field element
+  - `w`: Scalar field element
+  
+  **Returns:** `*PartialSignature[P, B, S], error`
+  
+  **Location:** `pkg/mpc/tsig/tecdsa/dkls23/dkls23.go:54`
+</ResponseField>
+
+<ResponseField name="Aggregate" type="function">
+  Aggregates partial signatures into a final ECDSA signature.
+  
+  Automatically normalizes to low-s form and computes recovery ID.
+  
+  **Parameters:**
+  - `suite`: ECDSA suite
+  - `publicKey`: Threshold public key
+  - `message`: Message that was signed
+  - `partialSignatures`: Partial signatures from all parties
+  
+  **Returns:** `*ecdsa.Signature[S], error`
+  
+  **Location:** `pkg/mpc/tsig/tecdsa/dkls23/dkls23.go:68`
+</ResponseField>
+
+### Package: `dkls23/signing/interactive/sign`
+
+<ResponseField name="NewCosigner" type="function">
+  Creates a new cosigner that generates base OT during signing.
+  
+  **Parameters:**
+  - `ctx`: Session context
+  - `suite`: ECDSA suite (must be non-deterministic)
+  - `shard`: Party's secret key share
+  - `prng`: Random number generator
+  
+  **Returns:** `*Cosigner[P, B, S], error`
+  
+  **Location:** `pkg/mpc/tsig/tecdsa/dkls23/signing/interactive/sign/participant.go:71`
+</ResponseField>
+
+### Package: `dkls23/signing/interactive/sign_bbot`
+
+<ResponseField name="NewCosigner" type="function">
+  Creates a new cosigner using BBOT multiplication.
+  
+  Same parameters as `sign.NewCosigner`.
+</ResponseField>
+
+### Package: `dkls23/signing/interactive/sign_softspoken`
+
+<ResponseField name="NewCosigner" type="function">
+  Creates a new cosigner using SoftSpoken OT extensions.
+  
+  Same parameters as `sign.NewCosigner`.
+</ResponseField>
+
+## References
+
+<CardGroup cols={2}>
+  <Card title="DKLs23 Paper" icon="file-pdf" href="https://eprint.iacr.org/2023/765">
+    **Practical Threshold ECDSA**
+    
+    Doerner, Kondi, Lee, Shelat, 2023
+  </Card>
+  <Card title="Lindell17 Paper" icon="file-pdf" href="https://eprint.iacr.org/2017/552">
+    **Fast Secure Two-Party ECDSA Signing**
+    
+    Yehuda Lindell, 2017
+  </Card>
+</CardGroup>
+
+## Related
+
+<CardGroup cols={2}>
+  <Card title="Threshold Schnorr" icon="pen-nib" href="/threshold-signatures/schnorr">
+    Threshold Schnorr signatures
+  </Card>
+  <Card title="ECDSA Signatures" icon="signature" href="/api/primitives/signatures">
+    Standard ECDSA signature API
+  </Card>
+  <Card title="Oblivious Transfer" icon="exchange-alt" href="/advanced/oblivious-transfer">
+    OT primitives used in DKLs23
+  </Card>
+  <Card title="MPC Protocols" icon="network-wired" href="/advanced/mpc-protocols">
+    Distributed key generation and MPC protocols
+  </Card>
+</CardGroup>
