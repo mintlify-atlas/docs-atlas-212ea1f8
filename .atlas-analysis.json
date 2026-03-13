@@ -1,0 +1,143 @@
+{
+  "projectType": "sdk-library",
+  "projectName": "Bron Crypto",
+  "projectDescription": "Advanced cryptography library for multi-party computation and threshold signatures",
+  "theme": "sequoia",
+  "primaryColor": "#0f0b1d",
+  "lightColor": "#bba8ea",
+  "darkColor": "#7c7c9c",
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Documentation",
+        "groups": [
+          {
+            "group": "Get Started",
+            "pages": [
+              "introduction",
+              "installation",
+              "quickstart"
+            ]
+          },
+          {
+            "group": "Core Concepts",
+            "pages": [
+              "concepts/architecture",
+              "concepts/security-model",
+              "concepts/design-principles"
+            ]
+          },
+          {
+            "group": "Threshold Signatures",
+            "pages": [
+              "threshold-signatures/overview",
+              "threshold-signatures/schnorr",
+              "threshold-signatures/ecdsa",
+              "threshold-signatures/bls"
+            ]
+          },
+          {
+            "group": "Cryptographic Primitives",
+            "pages": [
+              "primitives/commitments",
+              "primitives/encryption",
+              "primitives/proofs",
+              "primitives/signatures"
+            ]
+          },
+          {
+            "group": "Advanced Topics",
+            "pages": [
+              "advanced/mpc-protocols",
+              "advanced/secret-sharing",
+              "advanced/oblivious-transfer",
+              "advanced/zero-knowledge-proofs"
+            ]
+          },
+          {
+            "group": "Development",
+            "pages": [
+              "development/contributing",
+              "development/testing",
+              "development/security"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "API Reference",
+        "groups": [
+          {
+            "group": "Threshold Signing",
+            "pages": [
+              "api/tsig/overview",
+              "api/tsig/schnorr",
+              "api/tsig/ecdsa",
+              "api/tsig/bls"
+            ]
+          },
+          {
+            "group": "Cryptographic Primitives",
+            "pages": [
+              "api/primitives/commitments",
+              "api/primitives/encryption",
+              "api/primitives/signatures",
+              "api/primitives/hashing"
+            ]
+          },
+          {
+            "group": "MPC Components",
+            "pages": [
+              "api/mpc/sharing",
+              "api/mpc/session",
+              "api/mpc/refresh",
+              "api/mpc/recovery"
+            ]
+          },
+          {
+            "group": "Zero-Knowledge Proofs",
+            "pages": [
+              "api/proofs/sigma",
+              "api/proofs/compilers",
+              "api/proofs/composition"
+            ]
+          },
+          {
+            "group": "Base Libraries",
+            "pages": [
+              "api/base/curves",
+              "api/base/algebra",
+              "api/base/number-theory"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "keyFeatures": [
+    "Threshold Schnorr signatures (Lindell22)",
+    "Threshold ECDSA with DKLs23 and Lindell17",
+    "Threshold BLS signatures (Boldyreva02)",
+    "Modular sigma protocols with composable compilers",
+    "Homomorphic commitments and encryption schemes",
+    "Side-channel resistant elliptic curve operations",
+    "Oblivious transfer and secret sharing protocols",
+    "Zero-knowledge proof frameworks"
+  ],
+  "publicApiSurface": [
+    "pkg/mpc/tsig/tschnorr/lindell22",
+    "pkg/mpc/tsig/tecdsa/dkls23",
+    "pkg/mpc/tsig/tecdsa/lindell17",
+    "pkg/mpc/tsig/tbls/boldyreva02",
+    "pkg/commitments",
+    "pkg/encryption",
+    "pkg/signatures",
+    "pkg/proofs/sigma",
+    "pkg/mpc/sharing",
+    "pkg/mpc/session",
+    "pkg/ot",
+    "pkg/base/curves",
+    "pkg/base/algebra",
+    "pkg/hashing"
+  ]
+}
